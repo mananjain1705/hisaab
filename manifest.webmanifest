@@ -1,0 +1,9 @@
+{
+  "name": "Hisaab · Household Cash",
+  "short_name": "Hisaab",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f5f2ec",
+  "theme_color": "#123a30",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
