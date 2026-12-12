@@ -199,6 +199,39 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
 .grid2.solo { grid-template-columns: 1fr; }
 .grid2.solo .side-col { display: none; }
 
+/* ===== Pending repayments ===== */
+.pending-note {
+  margin-top: 10px; font-size: 13px; color: rgba(244, 241, 234, .85); background: rgba(124, 92, 214, .22);
+  border: 1px solid rgba(180, 160, 255, .35); border-radius: 10px; padding: 8px 12px;
+}
+.pending-note a { color: #fbe7b0; font-weight: 600; }
+.pend-total { text-align: right; }
+.pend-total span { display: block; font-size: 12px; color: var(--ink-2); }
+.pend-total b { font-family: Fraunces, Georgia, serif; font-size: 26px; font-weight: 600; }
+.pend-list { display: grid; gap: 8px; }
+.pend-list > * { min-width: 0; }
+.pend-item {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, #7c5cd6 40%, var(--card)); background: color-mix(in srgb, #7c5cd6 8%, var(--card));
+}
+.pend-item.done { border-color: var(--line); background: var(--card-2); opacity: .75; }
+.pend-item .info { flex: 1; min-width: 0; }
+.pend-item small { display: block; color: var(--ink-2); font-size: 12.5px; margin-top: 2px; }
+.pend-item .amt { white-space: nowrap; }
+.pend-item .arrow { font-size: 12.5px; }
+.pend-help {
+  font-size: 13px; color: var(--ink-2); background: color-mix(in srgb, #7c5cd6 9%, var(--card));
+  border: 1px solid color-mix(in srgb, #7c5cd6 32%, var(--card)); border-radius: 12px; padding: 11px 13px; margin-bottom: 16px; line-height: 1.5;
+}
+.pend-help b { color: var(--ink); }
+.badge.pend { background: color-mix(in srgb, #7c5cd6 16%, var(--card)); border-color: color-mix(in srgb, #7c5cd6 45%, var(--card)); color: var(--ink); }
+.badge.done { background: color-mix(in srgb, #22a06b 14%, var(--card)); border-color: color-mix(in srgb, #22a06b 40%, var(--card)); color: var(--ink); }
+@media (max-width: 560px) {
+  .pend-item { flex-wrap: wrap; }
+  .pend-item .info { flex-basis: calc(100% - 110px); }
+  .pend-item .btn { flex: 1 0 100%; }
+}
+
 /* ===== School section ===== */
 .school-sec { padding: 22px; }
 .sc-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }

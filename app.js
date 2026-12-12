@@ -20,6 +20,7 @@
   const URL_KEY = 'hisaab.sheetUrl';
   const LOCAL_PASS_HASH = 'uxp69gmkmo'; // demo mode only; the real check happens in Apps Script
   const NEED_API = 2; // Apps Script version that supports reasons + edits
+  const NEED_PENDING = 3; // Apps Script version that supports pending entries
   const DATA_START = '2026-11'; // records start Nov 2026: never show months before this
   const TO_ACCOUNTS = ACCOUNTS.filter((a) => a !== 'SCHOOL'); // School never takes money directly
   const PAGE = 60;
@@ -31,7 +32,7 @@
     lastSync: null,
     syncing: false,
     offline: false,
-    apiV: MODE === 'local' ? NEED_API : 0,
+    apiV: MODE === 'local' ? NEED_PENDING : 0,
     pass: sessionStorage.getItem(PASS_KEY) || '',
     sheetUrl: sessionStorage.getItem(URL_KEY) || '',
     filter: { acct: 'ALL', month: 'ALL', reason: 'ALL', q: '', showRemoved: false },
@@ -97,7 +98,10 @@
   const isSchoolIncome = (t) => t.from === 'SCHOOL' && t.to === 'DRAWER';
   // money taken out for School = someone took cash with reason "School" (or legacy rows sent straight to School)
   const isForSchool = (t) => t.from !== 'SCHOOL' && ((t.reason === 'School' && PEOPLE.includes(t.to)) || t.to === 'SCHOOL');
-  const reasonLabel = (t) => (isSchoolIncome(t) ? 'School income' : t.reason);
+  const reasonLabel = (t) => (t.kind ? 'Pending repayment' : isSchoolIncome(t) ? 'School income' : t.reason);
+  // pending/completed entries are reminders that the Drawer owes someone: never counted in totals
+  const isReal = (t) => t.status !== 'removed' && !t.kind;
+  const kindBadge = (t) => (t.kind === 'pending' ? ' <span class="badge pend">Pending</span>' : t.kind === 'completed' ? ' <span class="badge done">Completed</span>' : '');
   const reasonTag = (t) => `<span class="badge reason ${isSchoolIncome(t) ? 'income' : ''}">${esc(reasonLabel(t))}</span>`;
   // months to show: last `n` months, but never before DATA_START
   const monthWindow = (curM, n = 6) => {
@@ -119,6 +123,7 @@
       reason: normReason(t.reason), note: String(t.note || ''),
       addedAt: t.addedAt || '', editedAt: t.editedAt || '', row: Number(t.row) || 0,
       status: t.status === 'removed' ? 'removed' : 'active', removedAt: t.removedAt || '',
+      kind: t.kind === 'pending' || t.kind === 'completed' ? t.kind : '', completedAt: t.completedAt || '',
     };
   }
   // chronological: by date, then time added, then sheet row
@@ -202,6 +207,10 @@
     } else if (action === 'edit') {
       const t = find(p.txn.id);
       Object.assign(t, normTxn({ ...t, ...p.txn }), { editedAt: new Date().toISOString() });
+    } else if (action === 'complete' || action === 'reopen') {
+      const t = find(p.id);
+      t.kind = action === 'complete' ? 'completed' : 'pending';
+      t.completedAt = action === 'complete' ? new Date().toISOString() : '';
     } else if (action === 'remove' || action === 'restore') {
       const t = find(p.id);
       t.status = action === 'remove' ? 'removed' : 'active';
@@ -215,7 +224,12 @@
   function compute() {
     const T = today();
     const curM = monthKey(T);
-    const active = state.txns.filter((t) => t.status !== 'removed').sort(chrono);
+    const active = state.txns.filter(isReal).sort(chrono);
+    const pending = state.txns.filter((t) => t.status !== 'removed' && t.kind === 'pending').sort(chrono);
+    const completed = state.txns.filter((t) => t.status !== 'removed' && t.kind === 'completed')
+      .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)));
+    const pendingBy = {};
+    for (const t of pending) pendingBy[t.to] = (pendingBy[t.to] || 0) + t.amount;
     const past = active.filter((t) => t.date <= T);
     const future = active.filter((t) => t.date > T);
 
@@ -295,8 +309,8 @@
       months[i].total += t.amount;
     }
 
-    const lastAdded = state.txns.filter((t) => t.status !== 'removed').sort(byEntry)[0] || null;
-    return { T, curM, drawer, inM, outM, futureNet, future, past, running, people, school, months, lastAdded };
+    const lastAdded = state.txns.filter(isReal).sort(byEntry)[0] || null;
+    return { T, curM, pending, completed, pendingBy, pendingTotal: sum(pending), drawer, inM, outM, futureNet, future, past, running, people, school, months, lastAdded };
   }
 
   // ---------- Rendering ----------
@@ -312,6 +326,7 @@
     renderChart();
     renderSide();
     renderLedger();
+    renderPending();
   }
 
   function renderSync() {
@@ -342,6 +357,12 @@
     let sub = C.drawer < 0 ? 'Drawer is short. More cash has gone out than came in.' : `As of ${fmtDate(C.T)}`;
     if (C.future.length) sub += ` · ${inr(C.drawer + C.futureNet)} after ${C.future.length} scheduled`;
     $('#drawerSub').textContent = sub;
+    const pn = $('#pendingNote');
+    if (C.pendingTotal > 0) {
+      pn.hidden = false;
+      const who = Object.entries(C.pendingBy).map(([p, a]) => `${LABEL[p] || p} ${compact(a)}`).join(', ');
+      pn.innerHTML = `<b>${inr(C.pendingTotal)}</b> still to be paid back (${esc(who)}). Until then the Drawer physically holds <b>${inr(C.drawer + C.pendingTotal)}</b>. <a href="#pendingSec">See pending</a>`;
+    } else pn.hidden = true;
     $('#inMonth').textContent = inr(C.inM);
     $('#outMonth').textContent = inr(C.outM);
     $('#lastEntry').textContent = C.lastAdded ? `${LABEL[C.lastAdded.from]} → ${LABEL[C.lastAdded.to]} ${compact(C.lastAdded.amount)}` : 'No entries yet';
@@ -463,6 +484,40 @@
     tip.style.left = x + 'px'; tip.style.top = yy + 'px';
   }
 
+  function renderPending() {
+    const el = $('#pendingSec');
+    const pend = C.pending.slice().reverse(), done = C.completed.slice(0, 5);
+    const item = (t, isDone) => `<div class="pend-item ${isDone ? 'done' : ''}">
+        <div class="info">
+          <div class="r-flow">${acctTag(t.from)}<span class="arrow">owes</span>${acctTag(t.to)}</div>
+          <small>Since ${fmtDate(t.date)}${!isDone ? ` · ${esc(ago(t.date))}` : t.completedAt ? ` · settled ${esc(agoTime(t.completedAt))}` : ''}${t.note ? ' · ' + esc(t.note) : ''}</small>
+        </div>
+        <b class="amt">${inr(t.amount)}</b>
+        ${isDone ? `<button class="btn small ghost" data-reopen="${esc(t.id)}">Undo</button>` : `<button class="btn small primary" data-complete="${esc(t.id)}">Mark completed</button>`}
+      </div>`;
+    el.innerHTML = `
+      <div class="card-head">
+        <div><h2>Pending repayments</h2><span class="muted">When someone paid on the Drawer's behalf. Reminders only, not counted in any total.</span></div>
+        ${C.pendingTotal ? `<div class="pend-total"><span>Still owed</span><b>${inr(C.pendingTotal)}</b></div>` : ''}
+      </div>
+      ${pend.length ? `<div class="pend-list">${pend.map((t) => item(t, false)).join('')}</div>` : '<div class="empty small">Nothing pending. Everyone has been paid back.</div>'}
+      ${done.length ? `<div class="rm-sub">Recently completed</div><div class="pend-list">${done.map((t) => item(t, true)).join('')}</div>` : ''}`;
+  }
+
+  async function settle(btn, action, id) {
+    const run = async () => {
+      const t = state.txns.find((x) => x.id === id);
+      if (MODE === 'sheet' && state.apiV < NEED_PENDING) return toast('The Google Apps Script needs updating first.', { error: true });
+      try {
+        await withBusy(btn && btn.isConnected ? btn : null, '', () => post(action, { id }));
+        if (action === 'complete') toast(`Completed: ${LABEL[t.to]} paid back ${inr(t.amount)}`, { action: 'Undo', onAction: () => settle(null, 'reopen', id) });
+        else toast('Moved back to pending');
+      } catch (err) { toast(err.message, { error: true }); }
+    };
+    if (!state.pass) return askPasscode(() => { closeModal(); run(); });
+    run();
+  }
+
   function renderPeople() {
     $('#people').innerHTML = PEOPLE.map((p) => {
       const d = C.people[p];
@@ -561,6 +616,7 @@
   function filtered() {
     const f = state.filter, q = f.q.trim().toLowerCase();
     return state.txns.filter((t) => {
+      if (t.kind) return false; // pending reminders live in their own section
       if (!f.showRemoved && t.status === 'removed') return false;
       if (f.acct !== 'ALL' && t.from !== f.acct && t.to !== f.acct) return false;
       if (f.month !== 'ALL' && monthKey(t.date) !== f.month) return false;
@@ -588,7 +644,7 @@
   function renderLedger() {
     $('#acctChips').innerHTML = ['ALL', ...ACCOUNTS].map((a) =>
       `<button class="chip ${state.filter.acct === a ? 'on' : ''}" data-acct="${a}">${a === 'ALL' ? 'All' : `<i class="dot" style="--c:${COLOR[a]}"></i>${LABEL[a]}`}</button>`).join('');
-    const ms = [...new Set(state.txns.map((t) => monthKey(t.date)))].sort().reverse();
+    const ms = [...new Set(state.txns.filter((t) => !t.kind).map((t) => monthKey(t.date)))].sort().reverse();
     const sel = $('#monthSel');
     if (state.filter.month !== 'ALL' && !ms.includes(state.filter.month)) state.filter.month = 'ALL';
     sel.innerHTML = `<option value="ALL">All months</option>` + ms.map((m) => `<option value="${m}">${monthLabel(m)}</option>`).join('');
@@ -598,7 +654,7 @@
     rs.value = state.filter.reason;
 
     const list = filtered();
-    const activeCount = state.txns.filter((t) => t.status !== 'removed').length;
+    const activeCount = state.txns.filter(isReal).length;
     $('#ledgerCount').textContent = `${activeCount} entr${activeCount === 1 ? 'y' : 'ies'}` + (list.length !== activeCount ? ` · ${list.length} shown` : '');
     const box = $('#ledgerList');
     if (!state.loaded) { box.innerHTML = '<div class="empty">Loading…</div>'; return; }
@@ -737,6 +793,8 @@
           <div><b>Remove Txn</b><small>See the latest entries and revert one</small></div></button>
         <button class="action" data-act="major">${ic('#2370cd', '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>')}
           <div><b>Major Edit</b><small>${MODE === 'sheet' ? 'Open the full Google Sheet to change anything' : 'Download everything as a spreadsheet (CSV)'}</small></div></button>
+        <button class="action" data-act="pending">${ic('#7c5cd6', '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>')}
+          <div><b>Add Pending Txn</b><small>Someone paid on the Drawer's behalf, so the Drawer owes them</small></div></button>
       </div>
       <div class="lock-link"><button data-lock>Lock editing on this device</button></div>`);
     m.addEventListener('click', (e) => {
@@ -746,13 +804,15 @@
         if (a.dataset.act === 'edit') showEditPicker();
         if (a.dataset.act === 'remove') showRemove();
         if (a.dataset.act === 'major') majorEdit();
+        if (a.dataset.act === 'pending') showTxnForm({ pending: true });
       }
       if (e.target.closest('[data-lock]')) { closeModal(); lock(); }
     });
   }
 
   // ---------- Add / Edit form ----------
-  function showTxnForm({ edit = null, prefill = {}, back = showActions } = {}) {
+  function showTxnForm({ edit = null, prefill = {}, back = showActions, pending = false } = {}) {
+    if (edit && edit.kind) pending = true;
     const src = edit || prefill;
     const f = { from: src.from || 'DRAWER', to: src.to || '', reason: src.reason || '', amount: src.amount || '', date: src.date || today(), note: src.note || '' };
     if (!edit && prefill.reason === undefined) f.reason = '';
@@ -761,10 +821,14 @@
     const opts = { from: ACCOUNTS, to: f.to === 'SCHOOL' ? ACCOUNTS : TO_ACCOUNTS }; // legacy rows may still have To = School
     const picker = (name) => `<div class="pick" data-pick="${name}">${opts[name].map((a) => `<button type="button" data-v="${a}" style="--c:${COLOR[a]}"><i class="dot" style="--c:${COLOR[a]}"></i>${LABEL[a]}</button>`).join('')}</div>`;
     const yest = ymd(new Date(Date.now() - 864e5));
-    const m = openModal(`${head(edit ? 'Edit transaction' : 'Add transaction', true)}
+    const title = pending ? (edit ? 'Edit pending transaction' : 'Add pending transaction') : edit ? 'Edit transaction' : 'Add transaction';
+    const m = openModal(`${head(title, true)}
+      ${pending ? `<div class="pend-help"><b>For when someone paid on the Drawer's behalf.</b>
+        Example: YJ needed cash, but MJ paid her from his own pocket. Add <b>Drawer → YJ</b> as a normal transaction, then add a pending <b>Drawer → MJ</b> here.
+        Pending entries never change any total. Tap <b>Mark completed</b> once MJ has taken his money back.</div>` : ''}
       <form id="txForm" autocomplete="off">
-        <div class="field"><span class="lbl">From</span>${picker('from')}</div>
-        <div class="field"><span class="lbl">To</span>${picker('to')}</div>
+        <div class="field"><span class="lbl">${pending ? 'Who owes' : 'From'}</span>${picker('from')}</div>
+        <div class="field"><span class="lbl">${pending ? 'Who is owed (gets paid back)' : 'To'}</span>${picker('to')}</div>
         <div class="school-warn" id="fWarn" hidden>
           <b>⚠ Money from School should go into the Drawer first.</b>
           <span>Record School → Drawer, then record the person taking it from the Drawer.</span>
@@ -799,27 +863,28 @@
 
     const amtEl = $('#fAmt', m), dateEl = $('#fDate', m), noteEl = $('#fNote', m), reasonEl = $('#fReason', m);
     const amount = () => { const v = parseFloat(String(amtEl.value).replace(/[,₹\s]/g, '')); return isFinite(v) ? v : 0; };
-    const income = () => f.from === 'SCHOOL' && f.to === 'DRAWER';
+    const income = () => !pending && f.from === 'SCHOOL' && f.to === 'DRAWER';
+    const noReason = () => pending || income();
     const sync = () => {
       f.reason = reasonEl.value;
-      const warn = f.from === 'SCHOOL' && f.to && f.to !== 'DRAWER';
+      const warn = !pending && f.from === 'SCHOOL' && f.to && f.to !== 'DRAWER';
       $('#fWarn', m).hidden = !warn || ack;
       $('#fIncome', m).hidden = !income();
-      $('#fReasonField', m).hidden = income();
+      $('#fReasonField', m).hidden = noReason();
       $$('[data-pick="from"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.from); });
       $$('[data-pick="to"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.to); b.disabled = b.dataset.v === f.from; });
       const a = amount(), d = dateEl.value;
-      const ok = f.from && f.to && f.from !== f.to && a > 0 && (f.reason || income()) && (!warn || ack) && /^\d{4}-\d{2}-\d{2}$/.test(d);
+      const ok = f.from && f.to && f.from !== f.to && a > 0 && (f.reason || noReason()) && (!warn || ack) && /^\d{4}-\d{2}-\d{2}$/.test(d);
       $('#fSave', m).disabled = !ok || state.busy;
       const prev = $('#fPrev', m);
       if (f.from && f.to && a > 0) {
         const tag = d > today() ? ' <span class="badge sched">Scheduled</span>' : d < today() ? ' <span class="badge">Backdated</span>' : '';
         let base = C.drawer;
         if (edit && edit.status !== 'removed' && edit.date <= C.T) base -= drawerEffect(edit);
-        const eff = d <= C.T ? drawerEffect({ from: f.from, to: f.to, amount: a }) : 0;
+        const eff = !pending && d <= C.T ? drawerEffect({ from: f.from, to: f.to, amount: a }) : 0;
         const after = eff ? `<br>Drawer will have <b>${inr(base + eff)}</b>${eff < 0 ? ' left' : ''}.` : '';
         prev.innerHTML = `<b>${inr(a)}</b> from <b>${LABEL[f.from]}</b> to <b>${LABEL[f.to]}</b> on <b>${d ? fmtDate(d) : '?'}</b>${tag}` +
-          (income() ? ' · <b>School income</b>' : f.reason ? ` · for <b>${esc(f.reason)}</b>` : ' · <span class="warn">choose a reason</span>') + after;
+          (pending ? ' · <span class="badge pend">Pending</span> reminder only, no totals change' : income() ? ' · <b>School income</b>' : f.reason ? ` · for <b>${esc(f.reason)}</b>` : ' · <span class="warn">choose a reason</span>') + after;
       } else prev.textContent = 'Pick From, To, a reason and an amount.';
     };
     sync();
@@ -845,23 +910,28 @@
     reasonEl.addEventListener('change', sync);
     $('#txForm', m).addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (MODE === 'sheet' && pending && state.apiV < NEED_PENDING) {
+        $('#fErr', m).textContent = 'The Google Apps Script needs updating before pending entries can be saved.';
+        return;
+      }
       if (MODE === 'sheet' && state.apiV < NEED_API) {
         $('#fErr', m).textContent = 'Update the Google Apps Script first (SETUP.md → “Updating the script”), otherwise the reason can’t be saved.';
         return;
       }
       // School income carries reason "School" in the sheet; the site shows it as "School income"
-      const txn = { id: edit ? edit.id : newId(), date: dateEl.value, from: f.from, to: f.to, reason: income() ? 'School' : f.reason, amount: Math.round(amount() * 100) / 100, note: noteEl.value.trim() };
+      const txn = { id: edit ? edit.id : newId(), date: dateEl.value, from: f.from, to: f.to, reason: pending ? '' : income() ? 'School' : f.reason, kind: pending && !edit ? 'pending' : undefined, amount: Math.round(amount() * 100) / 100, note: noteEl.value.trim() };
       $('#fErr', m).textContent = '';
       try {
         await withBusy($('#fSave', m), 'Saving…', () => post(edit ? 'edit' : 'add', { txn }));
         closeModal();
-        if (edit) toast(`Updated: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`);
+        if (pending && !edit) toast(`Pending: ${LABEL[txn.from]} owes ${LABEL[txn.to]} ${inr(txn.amount)}`);
+        else if (edit) toast(`Updated: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`);
         else toast(`Saved: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`, { action: 'Add another', onAction: () => showTxnForm({ prefill: { from: txn.from, date: txn.date } }) });
       } catch (err) {
         if (!m.isConnected) return;
         sync();
         $('#fErr', m).textContent = err.message;
-        if (!state.pass) askPasscode(() => showTxnForm({ edit, prefill: { ...f, amount: amtEl.value, date: dateEl.value, note: noteEl.value }, back }));
+        if (!state.pass) askPasscode(() => showTxnForm({ edit, pending, prefill: { ...f, amount: amtEl.value, date: dateEl.value, note: noteEl.value }, back }));
       }
     });
   }
@@ -876,7 +946,7 @@
       const q = $('#edSearch', m).value.trim().toLowerCase();
       const list = (q ? all.filter((t) => `${LABEL[t.from]} ${LABEL[t.to]} ${reasonLabel(t)} ${t.note} ${t.amount} ${fmtDate(t.date)}`.toLowerCase().includes(q)) : all).slice(0, 25);
       $('#edList', m).innerHTML = list.length ? list.map((t) => `<button class="rm-item pickable" data-edit="${esc(t.id)}">
-          <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(reasonLabel(t))}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
+          <div class="info">${flowHtml(t, kindBadge(t))}<small>${fmtDate(t.date)} · ${esc(reasonLabel(t))}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
           <div class="amt">${inr(t.amount)}</div><span class="chev">›</span>
         </button>`).join('') : '<div class="empty">No entries found.</div>';
     };
@@ -897,7 +967,7 @@
     const recent = state.txns.filter((t) => t.status !== 'removed').sort(byEntry).slice(0, 15);
     const reverted = state.txns.filter((t) => t.status === 'removed').sort((a, b) => String(b.removedAt).localeCompare(String(a.removedAt))).slice(0, 10);
     const item = (t, kind) => `<div class="rm-item">
-        <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(reasonLabel(t))}${t.addedAt ? ' · added ' + esc(agoTime(t.addedAt)) : ''}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
+        <div class="info">${flowHtml(t, kindBadge(t))}<small>${fmtDate(t.date)} · ${esc(reasonLabel(t))}${t.addedAt ? ' · added ' + esc(agoTime(t.addedAt)) : ''}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
         <div class="amt">${inr(t.amount)}</div>
         <button class="btn small ghost" data-${kind}="${esc(t.id)}">${kind === 'remove' ? 'Revert' : 'Restore'}</button>
       </div>`;
@@ -944,7 +1014,7 @@
 
   function showPerson(p, view = {}) {
     const v = { period: view.period || 'all', reason: view.reason || null };
-    const active = state.txns.filter((t) => t.status !== 'removed' && inPeriod(t.date, v.period));
+    const active = state.txns.filter((t) => isReal(t) && inPeriod(t.date, v.period));
     const recv = active.filter((t) => t.to === p).sort((a, b) => -chrono(a, b));
     const gave = active.filter((t) => t.from === p).sort((a, b) => -chrono(a, b));
     const total = sum(recv);
@@ -1011,8 +1081,8 @@
   }
 
   function downloadCsv() {
-    const rows = [['Date', 'From', 'To', 'Amount', 'Reason', 'Remark', 'Status', 'Added At']];
-    state.txns.slice().sort(chrono).forEach((t) => rows.push([t.date, LABEL[t.from] || t.from, LABEL[t.to] || t.to, t.amount, reasonLabel(t), t.note, t.status === 'removed' ? 'Removed' : 'Active', t.addedAt]));
+    const rows = [['Date', 'From', 'To', 'Amount', 'Reason', 'Remark', 'Status', 'Kind', 'Added At']];
+    state.txns.slice().sort(chrono).forEach((t) => rows.push([t.date, LABEL[t.from] || t.from, LABEL[t.to] || t.to, t.amount, reasonLabel(t), t.note, t.status === 'removed' ? 'Removed' : 'Active', t.kind ? t.kind[0].toUpperCase() + t.kind.slice(1) : '', t.addedAt]));
     const csv = rows.map((r) => r.map((c) => { const s = String(c ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
@@ -1029,6 +1099,11 @@
     $('#modalRoot').addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modalRoot').hidden) closeModal(); });
 
+    $('#pendingSec').addEventListener('click', (e) => {
+      const c = e.target.closest('[data-complete]'), r = e.target.closest('[data-reopen]');
+      if (c) settle(c, 'complete', c.dataset.complete);
+      if (r) settle(r, 'reopen', r.dataset.reopen);
+    });
     $('#people').addEventListener('click', (e) => {
       const b = e.target.closest('[data-person]');
       if (b) showPerson(b.dataset.person);

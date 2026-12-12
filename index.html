@@ -44,6 +44,7 @@
         <span class="eyebrow">Cash in Drawer</span>
         <div class="hero-amt" id="drawerBal">—</div>
         <div class="hero-sub" id="drawerSub">&nbsp;</div>
+        <div class="pending-note" id="pendingNote" hidden></div>
         <div class="hero-stats">
           <div class="stat"><span>Came in this month</span><b id="inMonth">—</b></div>
           <div class="stat"><span>Given out this month</span><b id="outMonth">—</b></div>
@@ -102,6 +103,8 @@
       <div id="ledgerList"></div>
       <div class="more-wrap"><button class="btn ghost" id="moreBtn" hidden>Show more</button></div>
     </section>
+
+    <section class="card pending-sec" id="pendingSec" aria-label="Pending repayments"></section>
 
     <footer class="foot">
       Everything is shown as cash; the money actually sits in the HUF bank account.

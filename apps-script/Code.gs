@@ -3,7 +3,10 @@
  * Paste this whole file into Extensions → Apps Script (see SETUP.md).
  *
  * - GET  → returns all transactions as JSON (public, read-only)
- * - POST → add / edit / remove / restore / verify; requires the passcode
+ * - POST → add / edit / remove / restore / complete / reopen / verify; requires the passcode
+ *
+ * Kind column: blank = normal entry, 'Pending' = money the Drawer owes someone
+ * (a reminder only, never counted in totals), 'Completed' = that reminder settled.
  *
  * Columns are found by their header name, so you can reorder columns in the
  * sheet. Missing columns (e.g. "Reason" after an upgrade) are added automatically.
@@ -16,9 +19,9 @@ function passcode_() {
   try { return String(PASSCODE); } catch (e) { return ''; }
 }
 
-const API_VERSION = 2;
+const API_VERSION = 3;
 const SHEET_NAME = 'Transactions';
-const HEADERS = ['ID', 'Date', 'From', 'To', 'Amount', 'Reason', 'Note', 'Added At', 'Status', 'Removed At', 'Edited At'];
+const HEADERS = ['ID', 'Date', 'From', 'To', 'Amount', 'Reason', 'Note', 'Added At', 'Status', 'Removed At', 'Edited At', 'Kind', 'Completed At'];
 const ACCOUNTS = ['DRAWER', 'SCHOOL', 'MJ', 'YJ', 'NJ', 'RJ'];
 const REASONS = ['Household expenses', 'Unspecified', 'School', 'Transfer payment', 'Property'];
 const INR_FORMAT = '[>=10000000]"₹"##\\,##\\,##\\,##0;[>=100000]"₹"##\\,##\\,##0;"₹"##,##0';
@@ -67,6 +70,12 @@ function doPost(e) {
         break;
       case 'restore':
         setStatus_(body.id, 'Active');
+        break;
+      case 'complete':
+        setKind_(body.id, 'Completed');
+        break;
+      case 'reopen':
+        setKind_(body.id, 'Pending');
         break;
       default:
         return json_({ ok: false, error: 'Unknown action' });
@@ -122,7 +131,10 @@ function ensureColumns_(sh) {
     changed = true;
   });
   const col = colMap_(head);
-  if (changed) formatSheet_(sh, col);
+  if (changed) {
+    formatSheet_(sh, col);
+    buildSummary_(col);
+  }
   return col;
 }
 
@@ -140,7 +152,7 @@ function formatSheet_(sh, col) {
   sh.getRange(L('Date') + '2:' + L('Date')).setNumberFormat('dd mmm yyyy');
   sh.getRange(L('Amount') + '2:' + L('Amount')).setNumberFormat(INR_FORMAT);
   sh.getRange(L('Reason') + '2:' + L('Reason')).setNumberFormat('@');
-  ['Added At', 'Removed At', 'Edited At'].forEach(function (h) {
+  ['Added At', 'Removed At', 'Edited At', 'Completed At'].forEach(function (h) {
     sh.getRange(L(h) + '2:' + L(h)).setNumberFormat('dd mmm yyyy, hh:mm');
   });
   const acc = SpreadsheetApp.newDataValidation().requireValueInList(ACCOUNTS, true).setAllowInvalid(false).build();
@@ -150,6 +162,8 @@ function formatSheet_(sh, col) {
     SpreadsheetApp.newDataValidation().requireValueInList(REASONS, true).setAllowInvalid(false).build());
   sh.getRange(L('Status') + '2:' + L('Status')).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(['Active', 'Removed'], true).build());
+  sh.getRange(L('Kind') + '2:' + L('Kind')).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['Pending', 'Completed'], true).build());
   sh.setColumnWidth(col['ID'], 120);
   sh.setColumnWidth(col['Reason'], 150);
   sh.setColumnWidth(col['Note'], 260);
@@ -162,7 +176,8 @@ function buildSummary_(col) {
   s.clear();
   const T = SHEET_NAME + '!';
   const c = function (name) { const l = letter_(col[name]); return T + l + ':' + l; };
-  const ok = c('Status') + ',"<>Removed",' + c('Date') + ',"<="&TODAY()';
+  // only real money movements: not removed, not future, not pending/completed reminders
+  const ok = c('Status') + ',"<>Removed",' + c('Date') + ',"<="&TODAY(),' + c('Kind') + ',"="';
   const rows = [['Account', 'Received', 'Given out', 'Balance']];
   ACCOUNTS.forEach(function (a, i) {
     const r = i + 2;
@@ -174,7 +189,7 @@ function buildSummary_(col) {
   s.getRange(1, 1, rows.length, 4).setValues(rows);
   s.getRange(1, 1, 1, 4).setFontWeight('bold').setBackground('#123a30').setFontColor('#ffffff');
   s.getRange(2, 2, ACCOUNTS.length, 3).setNumberFormat(INR_FORMAT);
-  s.getRange(ACCOUNTS.length + 3, 1).setValue('Counts only Active entries dated today or earlier. "Balance" for Drawer = cash in drawer.');
+  s.getRange(ACCOUNTS.length + 3, 1).setValue('Counts only Active entries dated today or earlier, and not Pending/Completed reminders. "Balance" for Drawer = cash in drawer.');
   s.autoResizeColumns(1, 4);
 }
 
@@ -212,13 +227,15 @@ function readAll_() {
       editedAt: iso(v(r, 'Edited At')),
       status: /^removed$/i.test(String(v(r, 'Status') || '').trim()) ? 'removed' : 'active',
       removedAt: iso(v(r, 'Removed At')),
+      kind: String(v(r, 'Kind') || '').trim().toLowerCase(),
+      completedAt: iso(v(r, 'Completed At')),
       row: i + 2,
     });
   });
   return out;
 }
 
-function clean_(t) {
+function clean_(t, pending) {
   const from = norm_(t.from);
   const to = norm_(t.to);
   const amount = num_(t.amount);
@@ -228,10 +245,10 @@ function clean_(t) {
   if (from === to) throw new Error('From and To must be different');
   if (!(amount > 0)) throw new Error('Amount must be more than 0');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Invalid date');
-  if (!reason) throw new Error('Pick a reason');
+  if (!reason && !pending) throw new Error('Pick a reason');
   const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
   return {
-    from: from, to: to, amount: amount, reason: reason,
+    from: from, to: to, amount: amount, reason: reason || '',
     date: Utilities.parseDate(date, tz, 'yyyy-MM-dd'),
     note: String(t.note || '').slice(0, 300),
   };
@@ -246,7 +263,8 @@ function findRow_(sh, col, id) {
 }
 
 function addTxn_(t) {
-  const c = clean_(t);
+  const pending = t.kind === 'pending';
+  const c = clean_(t, pending);
   const g = getSheet_(), sh = g.sh, col = g.col;
   const id = String(t.id || newId_()).slice(0, 40);
   if (findRow_(sh, col, id)) return; // ignore accidental double-submits
@@ -254,17 +272,28 @@ function addTxn_(t) {
   const set = function (name, val) { if (col[name]) row[col[name] - 1] = val; };
   set('ID', id); set('Date', c.date); set('From', c.from); set('To', c.to); set('Amount', c.amount);
   set('Reason', c.reason); set('Note', c.note); set('Added At', new Date()); set('Status', 'Active');
+  if (pending) set('Kind', 'Pending');
   sh.appendRow(row);
 }
 
 function editTxn_(t) {
-  const c = clean_(t);
   const g = getSheet_(), sh = g.sh, col = g.col;
   const r = findRow_(sh, col, t.id);
   if (!r) throw new Error('Entry not found');
+  const kind = String(sh.getRange(r, col['Kind']).getValue() || '').trim();
+  const c = clean_(t, kind !== '');
   const set = function (name, val) { if (col[name]) sh.getRange(r, col[name]).setValue(val); };
   set('Date', c.date); set('From', c.from); set('To', c.to); set('Amount', c.amount);
   set('Reason', c.reason); set('Note', c.note); set('Edited At', new Date());
+}
+
+function setKind_(id, kind) {
+  const g = getSheet_(), sh = g.sh, col = g.col;
+  const r = findRow_(sh, col, id);
+  if (!r) throw new Error('Entry not found');
+  if (!String(sh.getRange(r, col['Kind']).getValue() || '').trim()) throw new Error('Not a pending entry');
+  sh.getRange(r, col['Kind']).setValue(kind);
+  sh.getRange(r, col['Completed At']).setValue(kind === 'Completed' ? new Date() : '');
 }
 
 function setStatus_(id, status) {
