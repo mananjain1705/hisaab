@@ -20,6 +20,8 @@
   const URL_KEY = 'hisaab.sheetUrl';
   const LOCAL_PASS_HASH = 'uxp69gmkmo'; // demo mode only; the real check happens in Apps Script
   const NEED_API = 2; // Apps Script version that supports reasons + edits
+  const DATA_START = '2026-11'; // records start Nov 2026: never show months before this
+  const TO_ACCOUNTS = ACCOUNTS.filter((a) => a !== 'SCHOOL'); // School never takes money directly
   const PAGE = 60;
 
   // ---------- State ----------
@@ -91,7 +93,18 @@
   const sum = (a) => a.reduce((s, t) => s + t.amount, 0);
   const drawerEffect = (t) => (t.to === 'DRAWER' ? t.amount : 0) - (t.from === 'DRAWER' ? t.amount : 0);
   const acctTag = (a) => `<span class="acct"><span class="dot" style="--c:${COLOR[a] || 'var(--ink-3)'}"></span>${esc(LABEL[a] || a)}</span>`;
-  const reasonTag = (t) => `<span class="badge reason">${esc(t.reason)}</span>`;
+  // School → Drawer is income: it has no reason of its own
+  const isSchoolIncome = (t) => t.from === 'SCHOOL' && t.to === 'DRAWER';
+  // money taken out for School = someone took cash with reason "School" (or legacy rows sent straight to School)
+  const isForSchool = (t) => t.from !== 'SCHOOL' && ((t.reason === 'School' && PEOPLE.includes(t.to)) || t.to === 'SCHOOL');
+  const reasonLabel = (t) => (isSchoolIncome(t) ? 'School income' : t.reason);
+  const reasonTag = (t) => `<span class="badge reason ${isSchoolIncome(t) ? 'income' : ''}">${esc(reasonLabel(t))}</span>`;
+  // months to show: last `n` months, but never before DATA_START
+  const monthWindow = (curM, n = 6) => {
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) { const k = addMonths(curM, -i); if (k >= DATA_START) out.push(k); }
+    return out;
+  };
   const flowHtml = (t, extra = '') => `<div class="r-flow">${acctTag(t.from)}<span class="arrow">→</span>${acctTag(t.to)}${extra}</div>`;
 
   function normTxn(t) {
@@ -248,21 +261,31 @@
       if (t.from === 'SCHOOL') { school.in += t.amount; if (m) school.inM += t.amount; }
       if (t.to === 'SCHOOL') { school.out += t.amount; if (m) school.outM += t.amount; }
     }
-    school.recent = past.filter((t) => t.from === 'SCHOOL' || t.to === 'SCHOOL').slice(-4).reverse();
-    // incoming from School: this month vs last month vs 6-month average
-    const schoolIn = past.filter((t) => t.from === 'SCHOOL');
-    const inMonthKey = (k) => sum(schoolIn.filter((t) => monthKey(t.date) === k));
-    school.lastM = inMonthKey(addMonths(curM, -1));
-    let six = 0;
-    for (let i = 1; i <= 6; i++) six += inMonthKey(addMonths(curM, -i));
-    school.avg6 = six / 6;
+    // incoming from School vs money taken out for School, month by month (since DATA_START)
+    const since = past.filter((t) => t.date >= DATA_START + '-01'); // nothing before records began
+    const schoolIn = since.filter((t) => t.from === 'SCHOOL');
+    const forSchool = since.filter(isForSchool);
+    school.in = sum(schoolIn);
+    school.out = sum(forSchool);
+    school.outM = sum(forSchool.filter((t) => monthKey(t.date) === curM));
+    school.months = monthWindow(curM).map((k) => {
+      const ins = schoolIn.filter((t) => monthKey(t.date) === k);
+      const outs = forSchool.filter((t) => monthKey(t.date) === k);
+      return { key: k, in: sum(ins), count: ins.length, out: sum(outs), outCount: outs.length };
+    });
+    const prevK = addMonths(curM, -1);
+    school.lastM = prevK >= DATA_START ? sum(schoolIn.filter((t) => monthKey(t.date) === prevK)) : null;
+    const full = school.months.filter((m) => m.key < curM); // completed months only
+    school.avg = full.length ? sum(full.map((m) => ({ amount: m.in }))) / full.length : null;
     school.countM = schoolIn.filter((t) => monthKey(t.date) === curM).length;
     school.lastIn = schoolIn[schoolIn.length - 1] || null;
+    school.recentIn = schoolIn.slice(-6).reverse();
+    school.recentOut = forSchool.slice(-6).reverse();
+    school.outBy = PEOPLE.map((p) => ({ p, amt: sum(forSchool.filter((t) => t.to === p)) })).filter((x) => x.amt > 0);
     school.schedM = sum(future.filter((t) => t.from === 'SCHOOL' && monthKey(t.date) === curM));
 
     // last 6 months of cash taken from the drawer, per person
-    const months = [];
-    for (let i = 5; i >= 0; i--) months.push({ key: addMonths(curM, -i), vals: Object.fromEntries(PEOPLE.map((p) => [p, 0])), total: 0 });
+    const months = monthWindow(curM).map((key) => ({ key, vals: Object.fromEntries(PEOPLE.map((p) => [p, 0])), total: 0 }));
     const mIdx = Object.fromEntries(months.map((m, i) => [m.key, i]));
     for (const t of past) {
       if (t.from !== 'DRAWER' || !PEOPLE.includes(t.to)) continue;
@@ -285,6 +308,7 @@
     renderHero();
     renderSchoolBig();
     renderPeople();
+    renderSchool();
     renderChart();
     renderSide();
     renderLedger();
@@ -325,7 +349,7 @@
 
   function renderSchoolBig() {
     const s = C.school;
-    const max = Math.max(s.inM, s.lastM, s.avg6, 1);
+    const max = Math.max(s.inM, s.lastM || 0, s.avg || 0, 1);
     const bar = (label, v, cls = '') => `<div class="sb-row ${cls}"><span>${label}</span><div class="sb-track"><i style="width:${Math.max(v > 0 ? 2 : 0, (v / max) * 100)}%"></i></div><b>${compact(v)}</b></div>`;
     const foot = s.countM
       ? `${s.countM} entr${s.countM === 1 ? 'y' : 'ies'} this month`
@@ -336,9 +360,107 @@
       <div class="sb-foot">${esc(foot)}${s.schedM ? ` · ${inr(s.schedM)} more scheduled` : ''}</div>
       <div class="sb-bars">
         ${bar('This month', s.inM, 'now')}
-        ${bar('Last month', s.lastM)}
-        ${bar('6-mo avg', s.avg6)}
+        ${s.lastM !== null ? bar('Last month', s.lastM) : ''}
+        ${s.avg !== null && s.months.length > 2 ? bar('Avg / month', s.avg) : ''}
       </div>`;
+  }
+
+  function renderSchool() {
+    const s = C.school;
+    const startLbl = monthLabel(DATA_START);
+    const kpi = (label, val, sub, cls = '') => `<div class="sc-kpi ${cls}"><span>${label}</span><b>${val}</b><small>${sub}</small></div>`;
+    const lastInTxt = s.lastIn ? `last came ${ago(s.lastIn.date)}` : 'nothing received yet';
+    const rowsDesc = s.months.slice().reverse();
+    const li = (t, who) => `<li><span>${fmtDate(t.date, { day: 'numeric', month: 'short' })}${who ? ' · ' + esc(PEOPLE.includes(t.to) ? LABEL[t.to] : `${LABEL[t.from]} → ${LABEL[t.to]}`) : ''}${t.note ? ' · ' + esc(t.note) : ''}</span><b>${inr(t.amount)}</b></li>`;
+    $('#schoolSec').innerHTML = `
+      <div class="card-head">
+        <div class="mini-title" style="margin:0"><span class="avatar" style="background:var(--c-school)">S</span>
+          <div><h2>School</h2><span class="muted">Money coming in from School, month by month · records since ${startLbl}</span></div></div>
+      </div>
+      <div class="sc-kpis">
+        ${kpi(`Received in ${monthLabel(C.curM, false)}`, inr(s.inM), `${s.countM} entr${s.countM === 1 ? 'y' : 'ies'} · ${lastInTxt}${s.schedM ? ` · ${inr(s.schedM)} scheduled` : ''}`, 'main')}
+        ${s.lastM !== null ? kpi(`Received in ${monthLabel(addMonths(C.curM, -1), false)}`, inr(s.lastM), 'last month') : ''}
+        ${kpi('Total received', inr(s.in), `since ${startLbl}${s.avg !== null ? ` · avg ${compact(s.avg)}/month` : ''}`)}
+        ${kpi('Taken out for School', inr(s.out), `${inr(s.outM)} this month · by family, reason “School”`)}
+      </div>
+      <div class="sc-grid">
+        <div>
+          <div class="sc-sub">Incoming by month</div>
+          <div class="chart" id="schoolChart"></div>
+        </div>
+        <div class="sc-table-wrap">
+          <table class="sc-table">
+            <thead><tr><th>Month</th><th>Received</th><th class="c-n">Entries</th><th>For School</th></tr></thead>
+            <tbody>${rowsDesc.map((m) => `<tr class="${m.key === C.curM ? 'cur' : ''}"><td>${new Date(+m.key.slice(0, 4), +m.key.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}${m.key === C.curM ? ' <span class="badge">so far</span>' : ''}</td><td><b>${inr(m.in)}</b></td><td class="c-n">${m.count}</td><td>${inr(m.out)}</td></tr>`).join('')}</tbody>
+            <tfoot><tr><td>Total</td><td><b>${inr(sum(s.months.map((m) => ({ amount: m.in }))))}</b></td><td class="c-n">${s.months.reduce((a, m) => a + m.count, 0)}</td><td>${inr(sum(s.months.map((m) => ({ amount: m.out }))))}</td></tr></tfoot>
+          </table>
+        </div>
+      </div>
+      <div class="sc-lists">
+        <div>
+          <div class="sc-sub">Recent incoming</div>
+          ${s.recentIn.length ? `<ul class="mini-list">${s.recentIn.map((t) => li(t)).join('')}</ul>` : '<div class="empty small">Nothing received from School yet.</div>'}
+        </div>
+        <div>
+          <div class="sc-sub">Taken out for School${s.outBy.length ? ' · ' + s.outBy.map((x) => `<span class="acct"><span class="dot" style="--c:${COLOR[x.p]}"></span>${x.p} ${compact(x.amt)}</span>`).join(' ') : ''}</div>
+          ${s.recentOut.length ? `<ul class="mini-list">${s.recentOut.map((t) => li(t, true)).join('')}</ul>` : '<div class="empty small">No cash taken out for School yet.</div>'}
+        </div>
+      </div>`;
+    renderSchoolChart();
+  }
+
+  function renderSchoolChart() {
+    const el = $('#schoolChart');
+    if (!el) return;
+    const months = C.school.months;
+    if (!months.some((m) => m.in > 0)) {
+      el.innerHTML = '<div class="chart-empty">No money received from School yet.<br>Each month will show up here as a bar.</div>';
+      return;
+    }
+    const W = Math.max(280, el.clientWidth || 520), H = 230;
+    const P = { l: 46, r: 6, t: 26, b: 28 };
+    const pw = W - P.l - P.r, ph = H - P.t - P.b;
+    const max = niceMax(Math.max(...months.map((m) => m.in)));
+    const y = (v) => P.t + ph - (v / max) * ph;
+    const slot = pw / months.length;
+    const bw = Math.min(64, slot * 0.56);
+    let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Money received from School each month">`;
+    svg += '<g class="grid axis">';
+    for (const f of [0, 0.5, 1]) {
+      const yy = Math.round(y(max * f)) + 0.5;
+      svg += `<line x1="${P.l}" x2="${W - P.r}" y1="${yy}" y2="${yy}"/><text x="${P.l - 8}" y="${yy + 4}" text-anchor="end">${compact(max * f)}</text>`;
+    }
+    svg += '</g>';
+    months.forEach((m, i) => {
+      const cx = P.l + slot * i + slot / 2, x = cx - bw / 2;
+      if (m.in > 0) {
+        const yt = y(m.in), h = Math.max(1, P.t + ph - yt), r = Math.min(4, h / 2);
+        svg += `<path fill="var(--c-school)" ${m.key === C.curM ? '' : 'fill-opacity=".78"'} d="M${x},${yt + h} V${yt + r} Q${x},${yt} ${x + r},${yt} H${x + bw - r} Q${x + bw},${yt} ${x + bw},${yt + r} V${yt + h} Z"/>`;
+        svg += `<text class="total" x="${cx}" y="${yt - 7}" text-anchor="middle">${compact(m.in)}</text>`;
+      }
+      svg += `<g class="axis"><text x="${cx}" y="${H - 8}" text-anchor="middle" ${m.key === C.curM ? 'font-weight="600"' : ''}>${monthLabel(m.key, false)}</text></g>`;
+      svg += `<rect class="col-hit" data-si="${i}" x="${P.l + slot * i}" y="${P.t - 18}" width="${slot}" height="${ph + 18}" rx="8"/>`;
+    });
+    el.innerHTML = svg + '</svg>';
+  }
+
+  function showSchoolTip(i, evt) {
+    const m = C.school.months[i];
+    const tip = $('#tooltip');
+    tip.innerHTML = `<div class="t-h">${monthLabel(m.key)}${m.key === C.curM ? ' (so far)' : ''}</div>
+      <div class="t-r"><span><i class="dot" style="--c:var(--c-school)"></i>Received</span><b>${inr(m.in)}</b></div>
+      <div class="t-r"><span>Entries</span><b>${m.count}</b></div>
+      <div class="t-r t-tot"><span>Out for School</span><b>${inr(m.out)}</b></div>`;
+    placeTip(tip, evt);
+  }
+
+  function placeTip(tip, evt) {
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    let x = evt.clientX + 14, yy = evt.clientY - r.height / 2;
+    if (x + r.width > innerWidth - 8) x = evt.clientX - r.width - 14;
+    yy = Math.max(8, Math.min(innerHeight - r.height - 8, yy));
+    tip.style.left = x + 'px'; tip.style.top = yy + 'px';
   }
 
   function renderPeople() {
@@ -370,8 +492,9 @@
     $('#legend').innerHTML = PEOPLE.map((p) => `<span><i class="dot" style="--c:${COLOR[p]}"></i>${p}</span>`).join('');
     const el = $('#chart');
     const months = C.months;
+    $('#chartSub').textContent = months.length >= 6 ? 'Last 6 months, by person' : `Since ${monthLabel(DATA_START)}, by person`;
     if (!months.some((m) => m.total > 0)) {
-      el.innerHTML = '<div class="chart-empty">No cash taken from the Drawer in the last 6 months.<br>Entries will show up here as bars.</div>';
+      el.innerHTML = '<div class="chart-empty">No cash taken from the Drawer yet.<br>Entries will show up here as bars.</div>';
       return;
     }
     const W = Math.max(300, el.clientWidth || 600), H = 240;
@@ -422,31 +545,17 @@
     tip.innerHTML = `<div class="t-h">${monthLabel(m.key)}</div>` +
       PEOPLE.map((p) => `<div class="t-r"><span><i class="dot" style="--c:${COLOR[p]}"></i>${p}</span><b>${inr(m.vals[p])}</b></div>`).join('') +
       `<div class="t-r t-tot"><span>Total</span><b>${inr(m.total)}</b></div>`;
-    tip.hidden = false;
-    const r = tip.getBoundingClientRect();
-    let x = evt.clientX + 14, yy = evt.clientY - r.height / 2;
-    if (x + r.width > innerWidth - 8) x = evt.clientX - r.width - 14;
-    yy = Math.max(8, Math.min(innerHeight - r.height - 8, yy));
-    tip.style.left = x + 'px'; tip.style.top = yy + 'px';
+    placeTip(tip, evt);
   }
 
   function renderSide() {
-    const s = C.school;
-    $('#schoolCard').innerHTML = `
-      <div class="mini-title"><span class="avatar" style="background:var(--c-school)">S</span><div><h2>School</h2><span class="muted">Money in from / out to School</span></div></div>
-      <div class="kv">
-        <div><span>From School · this month</span><b>${inr(s.inM)}</b></div>
-        <div><span>To School · this month</span><b>${inr(s.outM)}</b></div>
-        <div><span>From School · all time</span><b>${inr(s.in)}</b></div>
-        <div><span>To School · all time</span><b>${inr(s.out)}</b></div>
-      </div>
-      ${s.recent.length ? `<ul class="mini-list">${s.recent.map((t) => `<li><span>${fmtDate(t.date, { day: 'numeric', month: 'short' })} · ${esc(LABEL[t.from])} → ${esc(LABEL[t.to])}${t.note ? ' · ' + esc(t.note) : ''}</span><b>${inr(t.amount)}</b></li>`).join('')}</ul>` : ''}`;
     const up = $('#upcomingCard');
     if (C.future.length) {
       up.hidden = false;
+      $('#chartRow').classList.remove('solo');
       up.innerHTML = `<div class="mini-title"><div><h2>Scheduled</h2><span class="muted">Future-dated entries, not yet counted in the balance</span></div></div>
         <ul class="mini-list">${C.future.slice(0, 6).map((t) => `<li><span>${fmtDate(t.date, { day: 'numeric', month: 'short' })} · ${esc(LABEL[t.from])} → ${esc(LABEL[t.to])}</span><b>${inr(t.amount)}</b></li>`).join('')}</ul>`;
-    } else up.hidden = true;
+    } else { up.hidden = true; $('#chartRow').classList.add('solo'); }
   }
 
   function filtered() {
@@ -455,8 +564,8 @@
       if (!f.showRemoved && t.status === 'removed') return false;
       if (f.acct !== 'ALL' && t.from !== f.acct && t.to !== f.acct) return false;
       if (f.month !== 'ALL' && monthKey(t.date) !== f.month) return false;
-      if (f.reason !== 'ALL' && t.reason !== f.reason) return false;
-      if (q && !(`${t.note} ${t.reason} ${LABEL[t.from]} ${LABEL[t.to]} ${t.amount}`.toLowerCase().includes(q))) return false;
+      if (f.reason !== 'ALL' && reasonLabel(t) !== f.reason) return false;
+      if (q && !(`${t.note} ${reasonLabel(t)} ${LABEL[t.from]} ${LABEL[t.to]} ${t.amount}`.toLowerCase().includes(q))) return false;
       return true;
     }).sort((a, b) => -chrono(a, b));
   }
@@ -485,7 +594,7 @@
     sel.innerHTML = `<option value="ALL">All months</option>` + ms.map((m) => `<option value="${m}">${monthLabel(m)}</option>`).join('');
     sel.value = state.filter.month;
     const rs = $('#reasonSel');
-    rs.innerHTML = `<option value="ALL">All reasons</option>` + REASONS.map((r) => `<option>${r}</option>`).join('');
+    rs.innerHTML = `<option value="ALL">All reasons</option>` + [...REASONS, 'School income'].map((r) => `<option>${r}</option>`).join('');
     rs.value = state.filter.reason;
 
     const list = filtered();
@@ -647,13 +756,22 @@
     const src = edit || prefill;
     const f = { from: src.from || 'DRAWER', to: src.to || '', reason: src.reason || '', amount: src.amount || '', date: src.date || today(), note: src.note || '' };
     if (!edit && prefill.reason === undefined) f.reason = '';
-    const picker = (name) => `<div class="pick" data-pick="${name}">${ACCOUNTS.map((a) => `<button type="button" data-v="${a}" style="--c:${COLOR[a]}"><i class="dot" style="--c:${COLOR[a]}"></i>${LABEL[a]}</button>`).join('')}</div>`;
+    if (edit && isSchoolIncome(edit)) f.reason = '';
+    let ack = false; // user accepted the "School money goes to Drawer first" warning
+    const opts = { from: ACCOUNTS, to: f.to === 'SCHOOL' ? ACCOUNTS : TO_ACCOUNTS }; // legacy rows may still have To = School
+    const picker = (name) => `<div class="pick" data-pick="${name}">${opts[name].map((a) => `<button type="button" data-v="${a}" style="--c:${COLOR[a]}"><i class="dot" style="--c:${COLOR[a]}"></i>${LABEL[a]}</button>`).join('')}</div>`;
     const yest = ymd(new Date(Date.now() - 864e5));
     const m = openModal(`${head(edit ? 'Edit transaction' : 'Add transaction', true)}
       <form id="txForm" autocomplete="off">
         <div class="field"><span class="lbl">From</span>${picker('from')}</div>
         <div class="field"><span class="lbl">To</span>${picker('to')}</div>
-        <div class="field">
+        <div class="school-warn" id="fWarn" hidden>
+          <b>⚠ Money from School should go into the Drawer first.</b>
+          <span>Record School → Drawer, then record the person taking it from the Drawer.</span>
+          <div class="sw-btns"><button type="button" class="btn small primary" data-fix>Change To to Drawer</button><button type="button" class="btn small ghost" data-ack>Continue anyway</button></div>
+        </div>
+        <div class="income-note" id="fIncome" hidden>School → Drawer is School income, so no reason is needed.</div>
+        <div class="field" id="fReasonField">
           <label for="fReason">Reason <span class="req">required</span></label>
           <select class="input" id="fReason" required>
             <option value="" disabled ${f.reason ? '' : 'selected'}>Choose a reason…</option>
@@ -681,12 +799,17 @@
 
     const amtEl = $('#fAmt', m), dateEl = $('#fDate', m), noteEl = $('#fNote', m), reasonEl = $('#fReason', m);
     const amount = () => { const v = parseFloat(String(amtEl.value).replace(/[,₹\s]/g, '')); return isFinite(v) ? v : 0; };
+    const income = () => f.from === 'SCHOOL' && f.to === 'DRAWER';
     const sync = () => {
       f.reason = reasonEl.value;
+      const warn = f.from === 'SCHOOL' && f.to && f.to !== 'DRAWER';
+      $('#fWarn', m).hidden = !warn || ack;
+      $('#fIncome', m).hidden = !income();
+      $('#fReasonField', m).hidden = income();
       $$('[data-pick="from"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.from); });
       $$('[data-pick="to"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.to); b.disabled = b.dataset.v === f.from; });
       const a = amount(), d = dateEl.value;
-      const ok = f.from && f.to && f.from !== f.to && a > 0 && f.reason && /^\d{4}-\d{2}-\d{2}$/.test(d);
+      const ok = f.from && f.to && f.from !== f.to && a > 0 && (f.reason || income()) && (!warn || ack) && /^\d{4}-\d{2}-\d{2}$/.test(d);
       $('#fSave', m).disabled = !ok || state.busy;
       const prev = $('#fPrev', m);
       if (f.from && f.to && a > 0) {
@@ -696,7 +819,7 @@
         const eff = d <= C.T ? drawerEffect({ from: f.from, to: f.to, amount: a }) : 0;
         const after = eff ? `<br>Drawer will have <b>${inr(base + eff)}</b>${eff < 0 ? ' left' : ''}.` : '';
         prev.innerHTML = `<b>${inr(a)}</b> from <b>${LABEL[f.from]}</b> to <b>${LABEL[f.to]}</b> on <b>${d ? fmtDate(d) : '?'}</b>${tag}` +
-          (f.reason ? ` · for <b>${esc(f.reason)}</b>` : ' · <span class="warn">choose a reason</span>') + after;
+          (income() ? ' · <b>School income</b>' : f.reason ? ` · for <b>${esc(f.reason)}</b>` : ' · <span class="warn">choose a reason</span>') + after;
       } else prev.textContent = 'Pick From, To, a reason and an amount.';
     };
     sync();
@@ -706,8 +829,11 @@
         const which = pb.parentElement.dataset.pick;
         f[which] = pb.dataset.v;
         if (which === 'from' && f.to === f.from) f.to = '';
+        ack = false;
         sync();
       }
+      if (e.target.closest('[data-fix]')) { f.to = 'DRAWER'; sync(); }
+      if (e.target.closest('[data-ack]')) { ack = true; sync(); }
       const ab = e.target.closest('[data-add]');
       if (ab) { amtEl.value = ab.dataset.add === 'clear' ? '' : String(amount() + Number(ab.dataset.add)); sync(); }
       const db = e.target.closest('[data-date]');
@@ -723,7 +849,8 @@
         $('#fErr', m).textContent = 'Update the Google Apps Script first (SETUP.md → “Updating the script”), otherwise the reason can’t be saved.';
         return;
       }
-      const txn = { id: edit ? edit.id : newId(), date: dateEl.value, from: f.from, to: f.to, reason: f.reason, amount: Math.round(amount() * 100) / 100, note: noteEl.value.trim() };
+      // School income carries reason "School" in the sheet; the site shows it as "School income"
+      const txn = { id: edit ? edit.id : newId(), date: dateEl.value, from: f.from, to: f.to, reason: income() ? 'School' : f.reason, amount: Math.round(amount() * 100) / 100, note: noteEl.value.trim() };
       $('#fErr', m).textContent = '';
       try {
         await withBusy($('#fSave', m), 'Saving…', () => post(edit ? 'edit' : 'add', { txn }));
@@ -747,9 +874,9 @@
       <div class="rm-list" id="edList"></div>`, { wide: true });
     const draw = () => {
       const q = $('#edSearch', m).value.trim().toLowerCase();
-      const list = (q ? all.filter((t) => `${LABEL[t.from]} ${LABEL[t.to]} ${t.reason} ${t.note} ${t.amount} ${fmtDate(t.date)}`.toLowerCase().includes(q)) : all).slice(0, 25);
+      const list = (q ? all.filter((t) => `${LABEL[t.from]} ${LABEL[t.to]} ${reasonLabel(t)} ${t.note} ${t.amount} ${fmtDate(t.date)}`.toLowerCase().includes(q)) : all).slice(0, 25);
       $('#edList', m).innerHTML = list.length ? list.map((t) => `<button class="rm-item pickable" data-edit="${esc(t.id)}">
-          <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(t.reason)}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
+          <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(reasonLabel(t))}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
           <div class="amt">${inr(t.amount)}</div><span class="chev">›</span>
         </button>`).join('') : '<div class="empty">No entries found.</div>';
     };
@@ -770,7 +897,7 @@
     const recent = state.txns.filter((t) => t.status !== 'removed').sort(byEntry).slice(0, 15);
     const reverted = state.txns.filter((t) => t.status === 'removed').sort((a, b) => String(b.removedAt).localeCompare(String(a.removedAt))).slice(0, 10);
     const item = (t, kind) => `<div class="rm-item">
-        <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(t.reason)}${t.addedAt ? ' · added ' + esc(agoTime(t.addedAt)) : ''}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
+        <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(reasonLabel(t))}${t.addedAt ? ' · added ' + esc(agoTime(t.addedAt)) : ''}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
         <div class="amt">${inr(t.amount)}</div>
         <button class="btn small ghost" data-${kind}="${esc(t.id)}">${kind === 'remove' ? 'Revert' : 'Restore'}</button>
       </div>`;
@@ -885,7 +1012,7 @@
 
   function downloadCsv() {
     const rows = [['Date', 'From', 'To', 'Amount', 'Reason', 'Remark', 'Status', 'Added At']];
-    state.txns.slice().sort(chrono).forEach((t) => rows.push([t.date, LABEL[t.from] || t.from, LABEL[t.to] || t.to, t.amount, t.reason, t.note, t.status === 'removed' ? 'Removed' : 'Active', t.addedAt]));
+    state.txns.slice().sort(chrono).forEach((t) => rows.push([t.date, LABEL[t.from] || t.from, LABEL[t.to] || t.to, t.amount, reasonLabel(t), t.note, t.status === 'removed' ? 'Removed' : 'Active', t.addedAt]));
     const csv = rows.map((r) => r.map((c) => { const s = String(c ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
@@ -919,24 +1046,27 @@
     $('#showRemoved').addEventListener('change', (e) => { state.filter.showRemoved = e.target.checked; renderLedger(); });
     $('#moreBtn').addEventListener('click', () => { state.limit += PAGE; renderLedger(); });
 
-    const chart = $('#chart'), tip = $('#tooltip');
-    chart.addEventListener('mousemove', (e) => {
-      const h = e.target.closest('.col-hit');
-      $$('.col-hit.on', chart).forEach((x) => x !== h && x.classList.remove('on'));
-      if (!h) { tip.hidden = true; return; }
-      h.classList.add('on');
-      showChartTip(+h.dataset.i, e);
-    });
-    chart.addEventListener('mouseleave', () => { tip.hidden = true; $$('.col-hit.on', chart).forEach((x) => x.classList.remove('on')); });
-    chart.addEventListener('click', (e) => {
-      const h = e.target.closest('.col-hit');
-      if (!h) return;
-      showChartTip(+h.dataset.i, e);
-      setTimeout(() => document.addEventListener('click', () => { tip.hidden = true; }, { once: true }), 0);
-    });
+    const tip = $('#tooltip');
+    const showTip = (h, e) => (h.dataset.si !== undefined ? showSchoolTip(+h.dataset.si, e) : showChartTip(+h.dataset.i, e));
+    for (const chart of [$('#chart'), $('#schoolSec')]) {
+      chart.addEventListener('mousemove', (e) => {
+        const h = e.target.closest('.col-hit');
+        $$('.col-hit.on', chart).forEach((x) => x !== h && x.classList.remove('on'));
+        if (!h) { tip.hidden = true; return; }
+        h.classList.add('on');
+        showTip(h, e);
+      });
+      chart.addEventListener('mouseleave', () => { tip.hidden = true; $$('.col-hit.on', chart).forEach((x) => x.classList.remove('on')); });
+      chart.addEventListener('click', (e) => {
+        const h = e.target.closest('.col-hit');
+        if (!h) return;
+        showTip(h, e);
+        setTimeout(() => document.addEventListener('click', () => { tip.hidden = true; }, { once: true }), 0);
+      });
+    }
 
     let rT;
-    window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => C && renderChart(), 120); });
+    window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { if (C) { renderChart(); renderSchoolChart(); } }, 120); });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && MODE === 'sheet' && (!state.lastSync || Date.now() - state.lastSync > 60000)) load({ silent: true });
     });

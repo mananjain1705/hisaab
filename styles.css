@@ -196,6 +196,44 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
 /* ===== Chart + side ===== */
 .grid2 > *, .side-col > *, main > * { min-width: 0; }
 .grid2 { display: grid; grid-template-columns: 1.65fr 1fr; gap: 14px; align-items: start; }
+.grid2.solo { grid-template-columns: 1fr; }
+.grid2.solo .side-col { display: none; }
+
+/* ===== School section ===== */
+.school-sec { padding: 22px; }
+.sc-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+.sc-kpi { background: var(--card-2); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; min-width: 0; }
+.sc-kpi span { display: block; font-size: 12.5px; color: var(--ink-2); }
+.sc-kpi b { display: block; font-family: Fraunces, Georgia, serif; font-size: 26px; font-weight: 600; margin: 4px 0 2px; }
+.sc-kpi small { display: block; font-size: 12px; color: var(--ink-3); }
+.sc-kpi.main { background: color-mix(in srgb, var(--c-school) 12%, var(--card)); border-color: color-mix(in srgb, var(--c-school) 40%, var(--card)); }
+.sc-kpi.main b { font-size: 32px; }
+.sc-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 22px; align-items: start; }
+.sc-sub { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.sc-sub .acct { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.sc-table-wrap { overflow-x: auto; }
+.sc-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.sc-table th { text-align: right; font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 0 8px 8px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+.sc-table td { text-align: right; padding: 10px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.sc-table th:first-child, .sc-table td:first-child { text-align: left; padding-left: 2px; }
+.sc-table tr.cur td { background: color-mix(in srgb, var(--c-school) 7%, transparent); }
+.sc-table tfoot td { font-weight: 600; border-bottom: 0; border-top: 1px solid var(--line-2); }
+.sc-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 22px; }
+.sc-lists .mini-list { margin-top: 0; }
+.empty.small { padding: 14px 4px; text-align: left; font-size: 13px; }
+.school-warn {
+  background: #fff1e6; border: 1px solid #f3c59f; color: #7a3a0c; border-radius: 12px; padding: 12px 14px; margin: -4px 0 16px;
+  display: grid; gap: 4px; font-size: 13.5px;
+}
+.sw-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.sw-btns .btn.ghost { color: inherit; border-color: currentColor; }
+.income-note { background: color-mix(in srgb, var(--c-school) 10%, var(--card)); border: 1px solid color-mix(in srgb, var(--c-school) 35%, var(--card)); border-radius: 12px; padding: 10px 14px; font-size: 13.5px; margin: -4px 0 16px; }
+.badge.reason.income { background: color-mix(in srgb, var(--c-school) 14%, var(--card)); border-color: color-mix(in srgb, var(--c-school) 40%, var(--card)); color: var(--ink); }
+@media (prefers-color-scheme: dark) { .school-warn { background: #2e1c0e; border-color: #6b3d17; color: #f5c39a; } }
+@media (max-width: 920px) {
+  .sc-kpis { grid-template-columns: 1fr 1fr; }
+  .sc-grid, .sc-lists { grid-template-columns: 1fr; }
+}
 .side-col { display: grid; gap: 14px; }
 .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -430,6 +468,7 @@ select.input { appearance: auto; cursor: pointer; }
   .hero { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
+  .sc-table .c-n { display: none; }
   main { padding: 0 14px; gap: 18px; }
   .top { padding: 16px 14px 14px; }
   .sync #syncText { max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
