@@ -11,8 +11,13 @@ On every edit the user requests:
 1. Update the files.
 2. Commit with a short message.
 3. Push to `main` so the live site updates automatically.
-4. If anything in `apps-script/` changed, also deploy the backend (once clasp is set up, see SETUP.md):
-   `cd apps-script && clasp push -f && clasp deploy -i <deploymentId> -d "<short message>"`
-   The deployment ID is the part between `/s/` and `/exec` in `config.js`'s API_URL. Always redeploy
-   that same ID (never create a new deployment), so the URL never changes. Then check the GET
-   response still returns `"ok":true`.
+4. If anything in `apps-script/` changed, also deploy the backend with clasp (already set up and logged in).
+   Run in **PowerShell** (Git Bash breaks the npm shim):
+   ```
+   $env:Path = "C:\Program Files\nodejs;$env:APPDATA\npm;$env:Path"; Set-Location apps-script
+   clasp push -f
+   clasp create-deployment -i AKfycbwHm3fzM9nCNhnY-oWBrPr2cBuarq7GBA9WBQfcrdm76G0zNTipeq2bGb1Bv0Dwl2mH -d "<short message>"
+   ```
+   Always redeploy that same deployment ID (it's the one in `config.js`), never a new one, so the URL never changes.
+   Then check: GET returns `"ok":true`, and a POST `{"action":"verify","pass":"0000"}` returns `BAD_PASS`.
+   `clasp push` uploads `Code.gs`, `Secret.gs` (passcode, gitignored) and `appsscript.json`.
