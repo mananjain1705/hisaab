@@ -3,29 +3,35 @@
  * Paste this whole file into Extensions → Apps Script (see SETUP.md).
  *
  * - GET  → returns all transactions as JSON (public, read-only)
- * - POST → add / remove / restore / verify; requires the passcode
+ * - POST → add / edit / remove / restore / verify; requires the passcode
+ *
+ * Columns are found by their header name, so you can reorder columns in the
+ * sheet. Missing columns (e.g. "Reason" after an upgrade) are added automatically.
  */
 
 // ⚠️ Put your 4-digit passcode here AFTER pasting into Apps Script.
 // Never commit the real passcode to the public GitHub repo.
 const PASSCODE = 'CHANGE_ME';
 
+const API_VERSION = 2;
 const SHEET_NAME = 'Transactions';
-const HEADERS = ['ID', 'Date', 'From', 'To', 'Amount', 'Note', 'Added At', 'Status', 'Removed At'];
+const HEADERS = ['ID', 'Date', 'From', 'To', 'Amount', 'Reason', 'Note', 'Added At', 'Status', 'Removed At', 'Edited At'];
 const ACCOUNTS = ['DRAWER', 'SCHOOL', 'MJ', 'YJ', 'NJ', 'RJ'];
+const REASONS = ['Household expenses', 'Unspecified', 'School', 'Transfer payment', 'Property'];
 const INR_FORMAT = '[>=10000000]"₹"##\\,##\\,##\\,##0;[>=100000]"₹"##\\,##\\,##0;"₹"##,##0';
 
-/** Run this once from the Apps Script editor to create the sheets and grant access. */
+/** Run once from the editor to create/upgrade the sheets and grant access. */
 function setup() {
-  getSheet_();
-  buildSummary_();
+  const s = getSheet_();
+  formatSheet_(s.sh, s.col);
+  buildSummary_(s.col);
 }
 
 function doGet() {
   try {
-    return json_({ ok: true, txns: readAll_() });
+    return json_({ ok: true, v: API_VERSION, txns: readAll_() });
   } catch (err) {
-    return json_({ ok: false, error: String(err.message || err) });
+    return json_({ ok: false, v: API_VERSION, error: String(err.message || err) });
   }
 }
 
@@ -45,9 +51,12 @@ function doPost(e) {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     switch (body.action) {
       case 'verify':
-        return json_({ ok: true, sheetUrl: ss.getUrl() + '#gid=' + getSheet_().getSheetId() });
+        return json_({ ok: true, v: API_VERSION, sheetUrl: ss.getUrl() + '#gid=' + getSheet_().sh.getSheetId() });
       case 'add':
         addTxn_(body.txn || {});
+        break;
+      case 'edit':
+        editTxn_(body.txn || {});
         break;
       case 'remove':
         setStatus_(body.id, 'Removed');
@@ -58,54 +67,105 @@ function doPost(e) {
       default:
         return json_({ ok: false, error: 'Unknown action' });
     }
-    return json_({ ok: true, txns: readAll_() });
+    return json_({ ok: true, v: API_VERSION, txns: readAll_() });
   } catch (err) {
-    return json_({ ok: false, error: String(err.message || err) });
+    return json_({ ok: false, v: API_VERSION, error: String(err.message || err) });
   } finally {
     lock.releaseLock();
   }
 }
 
-// ---------- internals ----------
+// ---------- sheet structure ----------
 
 function getSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(SHEET_NAME);
   if (!sh) sh = ss.insertSheet(SHEET_NAME, 0);
   if (sh.getLastRow() === 0) {
-    sh.appendRow(HEADERS);
+    sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
     sh.setFrozenRows(1);
-    sh.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold').setBackground('#123a30').setFontColor('#ffffff');
-    sh.getRange('B2:B').setNumberFormat('dd mmm yyyy');
-    sh.getRange('E2:E').setNumberFormat(INR_FORMAT);
-    sh.getRange('G2:G').setNumberFormat('dd mmm yyyy, hh:mm');
-    sh.getRange('I2:I').setNumberFormat('dd mmm yyyy, hh:mm');
-    sh.getRange('C2:D').setDataValidation(
-      SpreadsheetApp.newDataValidation().requireValueInList(ACCOUNTS, true).setAllowInvalid(false).build());
-    sh.getRange('H2:H').setDataValidation(
-      SpreadsheetApp.newDataValidation().requireValueInList(['Active', 'Removed'], true).build());
-    sh.setColumnWidth(1, 120);
-    sh.setColumnWidth(6, 260);
+    const col = colMap_(HEADERS);
+    formatSheet_(sh, col);
+    return { sh: sh, col: col };
   }
-  return sh;
+  return { sh: sh, col: ensureColumns_(sh) };
 }
 
-function buildSummary_() {
+function headRow_(sh) {
+  return sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(function (h) { return String(h).trim(); });
+}
+
+function colMap_(head) {
+  const m = {};
+  head.forEach(function (h, i) { if (h && !m[h]) m[h] = i + 1; });
+  return m;
+}
+
+/** Adds any missing standard column right after its neighbour (e.g. Reason after Amount). */
+function ensureColumns_(sh) {
+  const head = headRow_(sh);
+  let changed = false;
+  HEADERS.forEach(function (h, i) {
+    if (head.indexOf(h) >= 0) return;
+    let after = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const k = head.indexOf(HEADERS[j]);
+      if (k >= 0) { after = k + 1; break; }
+    }
+    if (after === 0) sh.insertColumnBefore(1); else sh.insertColumnAfter(after);
+    sh.getRange(1, after + 1).setValue(h);
+    head.splice(after, 0, h);
+    changed = true;
+  });
+  const col = colMap_(head);
+  if (changed) formatSheet_(sh, col);
+  return col;
+}
+
+function letter_(n) {
+  let s = '';
+  while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
+
+function formatSheet_(sh, col) {
+  const L = function (name) { return letter_(col[name]); };
+  const last = sh.getLastColumn();
+  sh.getRange(1, 1, 1, last).setFontWeight('bold').setBackground('#123a30').setFontColor('#ffffff');
+  sh.setFrozenRows(1);
+  sh.getRange(L('Date') + '2:' + L('Date')).setNumberFormat('dd mmm yyyy');
+  sh.getRange(L('Amount') + '2:' + L('Amount')).setNumberFormat(INR_FORMAT);
+  sh.getRange(L('Reason') + '2:' + L('Reason')).setNumberFormat('@');
+  ['Added At', 'Removed At', 'Edited At'].forEach(function (h) {
+    sh.getRange(L(h) + '2:' + L(h)).setNumberFormat('dd mmm yyyy, hh:mm');
+  });
+  const acc = SpreadsheetApp.newDataValidation().requireValueInList(ACCOUNTS, true).setAllowInvalid(false).build();
+  sh.getRange(L('From') + '2:' + L('From')).setDataValidation(acc);
+  sh.getRange(L('To') + '2:' + L('To')).setDataValidation(acc);
+  sh.getRange(L('Reason') + '2:' + L('Reason')).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(REASONS, true).setAllowInvalid(false).build());
+  sh.getRange(L('Status') + '2:' + L('Status')).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['Active', 'Removed'], true).build());
+  sh.setColumnWidth(col['ID'], 120);
+  sh.setColumnWidth(col['Reason'], 150);
+  sh.setColumnWidth(col['Note'], 260);
+}
+
+function buildSummary_(col) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let s = ss.getSheetByName('Summary');
   if (!s) s = ss.insertSheet('Summary');
   s.clear();
-  const T = SHEET_NAME;
-  const notRemoved = `${T}!H:H,"<>Removed",${T}!B:B,"<="&TODAY()`;
+  const T = SHEET_NAME + '!';
+  const c = function (name) { const l = letter_(col[name]); return T + l + ':' + l; };
+  const ok = c('Status') + ',"<>Removed",' + c('Date') + ',"<="&TODAY()';
   const rows = [['Account', 'Received', 'Given out', 'Balance']];
-  ACCOUNTS.forEach((a, i) => {
+  ACCOUNTS.forEach(function (a, i) {
     const r = i + 2;
-    rows.push([
-      a,
-      `=SUMIFS(${T}!E:E,${T}!D:D,A${r},${notRemoved})`,
-      `=SUMIFS(${T}!E:E,${T}!C:C,A${r},${notRemoved})`,
-      `=B${r}-C${r}`,
-    ]);
+    rows.push([a,
+      '=SUMIFS(' + c('Amount') + ',' + c('To') + ',A' + r + ',' + ok + ')',
+      '=SUMIFS(' + c('Amount') + ',' + c('From') + ',A' + r + ',' + ok + ')',
+      '=B' + r + '-C' + r]);
   });
   s.getRange(1, 1, rows.length, 4).setValues(rows);
   s.getRange(1, 1, 1, 4).setFontWeight('bold').setBackground('#123a30').setFontColor('#ffffff');
@@ -114,73 +174,104 @@ function buildSummary_() {
   s.autoResizeColumns(1, 4);
 }
 
+// ---------- read / write ----------
+
 function readAll_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = getSheet_();
+  const g = getSheet_(), sh = g.sh, col = g.col;
   const last = sh.getLastRow();
   if (last < 2) return [];
   const tz = ss.getSpreadsheetTimeZone();
-  const vals = sh.getRange(2, 1, last - 1, HEADERS.length).getValues();
+  const vals = sh.getRange(2, 1, last - 1, sh.getLastColumn()).getValues();
+  const v = function (r, name) { return col[name] ? r[col[name] - 1] : ''; };
   const out = [];
-  vals.forEach((r, i) => {
-    const from = norm_(r[2]);
-    const to = norm_(r[3]);
-    const amount = num_(r[4]);
-    const date = dateStr_(r[1], tz);
+  vals.forEach(function (r, i) {
+    const from = norm_(v(r, 'From'));
+    const to = norm_(v(r, 'To'));
+    const amount = num_(v(r, 'Amount'));
     if (!from && !to && !amount) return; // empty row
-    let id = String(r[0] || '').trim();
+    let id = String(v(r, 'ID') || '').trim();
     if (!id) { // row typed by hand in the sheet: give it an ID
       id = newId_();
-      sh.getRange(i + 2, 1).setValue(id);
+      sh.getRange(i + 2, col['ID']).setValue(id);
     }
+    const iso = function (x) { return x instanceof Date ? x.toISOString() : ''; };
     out.push({
       id: id,
-      date: date,
+      date: dateStr_(v(r, 'Date'), tz),
       from: from,
       to: to,
       amount: amount,
-      note: String(r[5] || ''),
-      addedAt: r[6] instanceof Date ? r[6].toISOString() : '',
-      status: /^removed$/i.test(String(r[7] || '').trim()) ? 'removed' : 'active',
-      removedAt: r[8] instanceof Date ? r[8].toISOString() : '',
+      reason: String(v(r, 'Reason') || '').trim(),
+      note: String(v(r, 'Note') || ''),
+      addedAt: iso(v(r, 'Added At')),
+      editedAt: iso(v(r, 'Edited At')),
+      status: /^removed$/i.test(String(v(r, 'Status') || '').trim()) ? 'removed' : 'active',
+      removedAt: iso(v(r, 'Removed At')),
       row: i + 2,
     });
   });
   return out;
 }
 
-function addTxn_(t) {
+function clean_(t) {
   const from = norm_(t.from);
   const to = norm_(t.to);
   const amount = num_(t.amount);
   const date = String(t.date || '');
+  const reason = REASONS.filter(function (r) { return r.toLowerCase() === String(t.reason || '').trim().toLowerCase(); })[0];
   if (ACCOUNTS.indexOf(from) < 0 || ACCOUNTS.indexOf(to) < 0) throw new Error('Pick valid From and To');
   if (from === to) throw new Error('From and To must be different');
   if (!(amount > 0)) throw new Error('Amount must be more than 0');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Invalid date');
-  const sh = getSheet_();
+  if (!reason) throw new Error('Pick a reason');
+  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  return {
+    from: from, to: to, amount: amount, reason: reason,
+    date: Utilities.parseDate(date, tz, 'yyyy-MM-dd'),
+    note: String(t.note || '').slice(0, 300),
+  };
+}
+
+function findRow_(sh, col, id) {
+  const last = sh.getLastRow();
+  if (!id || last < 2) return 0;
+  const ids = sh.getRange(2, col['ID'], last - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) return i + 2;
+  return 0;
+}
+
+function addTxn_(t) {
+  const c = clean_(t);
+  const g = getSheet_(), sh = g.sh, col = g.col;
   const id = String(t.id || newId_()).slice(0, 40);
-  // ignore accidental double-submits of the same entry
-  if (sh.getLastRow() > 1) {
-    const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function (x) { return String(x[0]); });
-    if (ids.indexOf(id) >= 0) return;
-  }
-  sh.appendRow([id, date, from, to, amount, String(t.note || '').slice(0, 300), new Date(), 'Active', '']);
+  if (findRow_(sh, col, id)) return; // ignore accidental double-submits
+  const row = new Array(sh.getLastColumn()).fill('');
+  const set = function (name, val) { if (col[name]) row[col[name] - 1] = val; };
+  set('ID', id); set('Date', c.date); set('From', c.from); set('To', c.to); set('Amount', c.amount);
+  set('Reason', c.reason); set('Note', c.note); set('Added At', new Date()); set('Status', 'Active');
+  sh.appendRow(row);
+}
+
+function editTxn_(t) {
+  const c = clean_(t);
+  const g = getSheet_(), sh = g.sh, col = g.col;
+  const r = findRow_(sh, col, t.id);
+  if (!r) throw new Error('Entry not found');
+  const set = function (name, val) { if (col[name]) sh.getRange(r, col[name]).setValue(val); };
+  set('Date', c.date); set('From', c.from); set('To', c.to); set('Amount', c.amount);
+  set('Reason', c.reason); set('Note', c.note); set('Edited At', new Date());
 }
 
 function setStatus_(id, status) {
-  const sh = getSheet_();
-  const last = sh.getLastRow();
-  if (!id || last < 2) throw new Error('Entry not found');
-  const ids = sh.getRange(2, 1, last - 1, 1).getValues();
-  for (let i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === String(id)) {
-      sh.getRange(i + 2, 8, 1, 2).setValues([[status, status === 'Removed' ? new Date() : '']]);
-      return;
-    }
-  }
-  throw new Error('Entry not found');
+  const g = getSheet_(), sh = g.sh, col = g.col;
+  const r = findRow_(sh, col, id);
+  if (!r) throw new Error('Entry not found');
+  sh.getRange(r, col['Status']).setValue(status);
+  sh.getRange(r, col['Removed At']).setValue(status === 'Removed' ? new Date() : '');
 }
+
+// ---------- helpers ----------
 
 function norm_(v) {
   return String(v || '').trim().toUpperCase();

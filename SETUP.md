@@ -35,11 +35,23 @@ window.HISAAB_CONFIG = {
 
 Then commit and push (or just ask Claude to do it).
 
+## Updating the script (whenever Code.gs changes)
+1. Open the sheet → **Extensions → Apps Script**.
+2. Select everything in `Code.gs`, delete it, and paste the new contents of
+   [`apps-script/Code.gs`](https://github.com/mananjain1705/hisaab/blob/main/apps-script/Code.gs)
+   (use the copy icon on the GitHub page).
+3. Put your passcode back on the `const PASSCODE = 'CHANGE_ME';` line, then click **Save**.
+4. Click **Deploy → Manage deployments**, then the pencil icon (Edit). Under **Version**,
+   choose **New version** and click **Deploy**. The URL stays the same, so the website needs no change.
+5. Optional: run `setup` once to refresh the `Summary` tab.
+
+Missing columns (such as **Reason**) are added to the sheet automatically the next time the site loads.
+
 ## Notes
+- **Reason** must be one of: `Household expenses`, `Unspecified`, `School`, `Transfer payment`, `Property`.
+  Old rows with no reason count as *Unspecified*.
 - **Major Edit** opens the `Transactions` tab. You can edit any cell. To remove a row
   without deleting it, set its **Status** to `Removed`. Rows you type by hand get an ID
   automatically the next time the site loads.
 - **From/To** values must be one of: `DRAWER`, `SCHOOL`, `MJ`, `YJ`, `NJ`, `RJ`.
-- If you change `Code.gs` later, use **Deploy → Manage deployments → Edit → New version**,
-  so that the URL stays the same.
 - To change the passcode, edit `PASSCODE` in Apps Script and redeploy a new version.

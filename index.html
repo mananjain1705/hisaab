@@ -39,18 +39,19 @@
         <span class="eyebrow">Cash in Drawer</span>
         <div class="hero-amt" id="drawerBal">—</div>
         <div class="hero-sub" id="drawerSub">&nbsp;</div>
+        <div class="hero-stats">
+          <div class="stat"><span>Came in this month</span><b id="inMonth">—</b></div>
+          <div class="stat"><span>Given out this month</span><b id="outMonth">—</b></div>
+          <div class="stat"><span>Last entry</span><b id="lastEntry">—</b></div>
+        </div>
       </div>
-      <div class="hero-stats">
-        <div class="stat"><span>Came in this month</span><b id="inMonth">—</b></div>
-        <div class="stat"><span>Given out this month</span><b id="outMonth">—</b></div>
-        <div class="stat"><span>Last entry</span><b id="lastEntry">—</b></div>
-      </div>
+      <div class="school-big" id="schoolBig"></div>
     </section>
 
     <section>
       <div class="section-head">
         <h2>Cash taken by family</h2>
-        <span class="muted">Tap a card to see their history</span>
+        <span class="muted">Tap a person to see what they took it for</span>
       </div>
       <div class="people" id="people"></div>
     </section>
@@ -87,6 +88,7 @@
         <div class="chips" id="acctChips" role="group" aria-label="Filter by account"></div>
         <div class="filter-row">
           <select id="monthSel" aria-label="Filter by month"></select>
+          <select id="reasonSel" aria-label="Filter by reason"></select>
           <input id="searchBox" type="search" placeholder="Search notes…" aria-label="Search notes">
           <label class="toggle"><input type="checkbox" id="showRemoved"> Show reverted</label>
         </div>

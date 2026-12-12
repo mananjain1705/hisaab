@@ -1,5 +1,5 @@
 /* Hisaab: household cash drawer.
- * Anyone can view. Adding, reverting and major edits need the passcode.
+ * Anyone can view. Adding, editing, reverting and major edits need the passcode.
  * Data lives in a Google Sheet (via Apps Script, see SETUP.md). Without
  * an API_URL in config.js it runs in demo mode (data kept in this browser). */
 (() => {
@@ -11,6 +11,7 @@
   const MODE = API ? 'sheet' : 'local';
   const PEOPLE = ['MJ', 'YJ', 'NJ', 'RJ'];
   const ACCOUNTS = ['DRAWER', 'SCHOOL', ...PEOPLE];
+  const REASONS = ['Household expenses', 'Unspecified', 'School', 'Transfer payment', 'Property'];
   const LABEL = { DRAWER: 'Drawer', SCHOOL: 'School', MJ: 'MJ', YJ: 'YJ', NJ: 'NJ', RJ: 'RJ' };
   const COLOR = { DRAWER: 'var(--c-drawer)', SCHOOL: 'var(--c-school)', MJ: 'var(--c-mj)', YJ: 'var(--c-yj)', NJ: 'var(--c-nj)', RJ: 'var(--c-rj)' };
   const CACHE_KEY = 'hisaab.cache.v1';
@@ -18,6 +19,7 @@
   const PASS_KEY = 'hisaab.pass';
   const URL_KEY = 'hisaab.sheetUrl';
   const LOCAL_PASS_HASH = 'uxp69gmkmo'; // demo mode only; the real check happens in Apps Script
+  const NEED_API = 2; // Apps Script version that supports reasons + edits
   const PAGE = 60;
 
   // ---------- State ----------
@@ -27,9 +29,10 @@
     lastSync: null,
     syncing: false,
     offline: false,
+    apiV: MODE === 'local' ? NEED_API : 0,
     pass: sessionStorage.getItem(PASS_KEY) || '',
     sheetUrl: sessionStorage.getItem(URL_KEY) || '',
-    filter: { acct: 'ALL', month: 'ALL', q: '', showRemoved: false },
+    filter: { acct: 'ALL', month: 'ALL', reason: 'ALL', q: '', showRemoved: false },
     limit: PAGE,
     busy: false,
   };
@@ -40,6 +43,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const inrFmt = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 });
   const inr = (n) => inrFmt.format(Math.round((Number(n) || 0) * 100) / 100);
+  const trim = (x) => (Math.round(x * 10) / 10).toString();
   const compact = (n) => {
     const a = Math.abs(n), s = n < 0 ? '-' : '';
     if (a >= 1e7) return s + '₹' + trim(a / 1e7) + 'Cr';
@@ -47,7 +51,6 @@
     if (a >= 1e3) return s + '₹' + trim(a / 1e3) + 'k';
     return s + '₹' + Math.round(a);
   };
-  const trim = (x) => (Math.round(x * 10) / 10).toString();
   const pad = (n) => String(n).padStart(2, '0');
   const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const today = () => ymd(new Date());
@@ -55,6 +58,7 @@
   const fmtDate = (s, opts = { day: 'numeric', month: 'short', year: 'numeric' }) => parseYmd(s).toLocaleDateString('en-IN', opts);
   const monthKey = (s) => s.slice(0, 7);
   const monthLabel = (k, long = true) => new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: long ? 'long' : 'short', year: long ? 'numeric' : undefined });
+  const addMonths = (k, n) => { const d = new Date(+k.slice(0, 4), +k.slice(5, 7) - 1 + n, 1); return ymd(d).slice(0, 7); };
   const dayDiff = (a, b) => Math.round((parseYmd(a) - parseYmd(b)) / 864e5);
   const ago = (s) => {
     const d = dayDiff(today(), s);
@@ -83,8 +87,12 @@
     h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507); h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
     return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
   };
+  const normReason = (r) => REASONS.find((x) => x.toLowerCase() === String(r || '').trim().toLowerCase()) || 'Unspecified';
+  const sum = (a) => a.reduce((s, t) => s + t.amount, 0);
+  const drawerEffect = (t) => (t.to === 'DRAWER' ? t.amount : 0) - (t.from === 'DRAWER' ? t.amount : 0);
   const acctTag = (a) => `<span class="acct"><span class="dot" style="--c:${COLOR[a] || 'var(--ink-3)'}"></span>${esc(LABEL[a] || a)}</span>`;
-  const flowHtml = (t) => `<div class="r-flow">${acctTag(t.from)}<span class="arrow">→</span>${acctTag(t.to)}</div>`;
+  const reasonTag = (t) => `<span class="badge reason">${esc(t.reason)}</span>`;
+  const flowHtml = (t, extra = '') => `<div class="r-flow">${acctTag(t.from)}<span class="arrow">→</span>${acctTag(t.to)}${extra}</div>`;
 
   function normTxn(t) {
     if (!t) return null;
@@ -95,7 +103,8 @@
     if (!from || !to || !date) return null;
     return {
       id: String(t.id || newId()), date, from, to, amount,
-      note: String(t.note || ''), addedAt: t.addedAt || '', row: Number(t.row) || 0,
+      reason: normReason(t.reason), note: String(t.note || ''),
+      addedAt: t.addedAt || '', editedAt: t.editedAt || '', row: Number(t.row) || 0,
       status: t.status === 'removed' ? 'removed' : 'active', removedAt: t.removedAt || '',
     };
   }
@@ -113,10 +122,12 @@
     return null;
   }
   function writeCache() {
-    localStorage.setItem(MODE === 'local' ? LOCAL_KEY : CACHE_KEY, JSON.stringify({ txns: state.txns, at: new Date().toISOString() }));
+    localStorage.setItem(MODE === 'local' ? LOCAL_KEY : CACHE_KEY, JSON.stringify({ txns: state.txns, at: new Date().toISOString(), v: state.apiV }));
   }
-  function applyTxns(list) {
-    state.txns = (list || []).map(normTxn).filter(Boolean);
+  function applyData(data) {
+    if (MODE === 'sheet' && data.v !== undefined) state.apiV = Number(data.v) || 1;
+    else if (MODE === 'sheet' && !state.apiV) state.apiV = 1;
+    state.txns = (data.txns || []).map(normTxn).filter(Boolean);
     state.loaded = true;
     state.lastSync = new Date();
     state.offline = false;
@@ -139,7 +150,8 @@
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || 'Could not load');
       state.syncing = false;
-      applyTxns(data.txns);
+      if (data.v === undefined) data.v = 1;
+      applyData(data);
     } catch (e) {
       state.syncing = false; state.offline = true;
       renderSync();
@@ -156,11 +168,13 @@
       redirect: 'follow',
     });
     const data = await res.json();
+    if (data.v === undefined) data.v = 1;
+    state.apiV = Number(data.v) || 1;
     if (!data.ok) {
       if (data.code === 'BAD_PASS') lock(true);
       throw new Error(data.error || 'Something went wrong');
     }
-    if (Array.isArray(data.txns)) applyTxns(data.txns);
+    if (Array.isArray(data.txns)) applyData(data);
     return data;
   }
 
@@ -169,15 +183,18 @@
     if (hash('hisaab:' + pass) !== LOCAL_PASS_HASH) { lock(true); throw new Error('Wrong passcode'); }
     if (action === 'verify') return { ok: true };
     const list = state.txns.slice();
+    const find = (id) => { const t = list.find((x) => x.id === id); if (!t) throw new Error('Entry not found'); return t; };
     if (action === 'add') {
       list.push(normTxn({ ...p.txn, addedAt: new Date().toISOString(), row: list.length + 2, status: 'active' }));
+    } else if (action === 'edit') {
+      const t = find(p.txn.id);
+      Object.assign(t, normTxn({ ...t, ...p.txn }), { editedAt: new Date().toISOString() });
     } else if (action === 'remove' || action === 'restore') {
-      const t = list.find((x) => x.id === p.id);
-      if (!t) throw new Error('Entry not found');
+      const t = find(p.id);
       t.status = action === 'remove' ? 'removed' : 'active';
       t.removedAt = action === 'remove' ? new Date().toISOString() : '';
     }
-    applyTxns(list);
+    applyData({ txns: list });
     return { ok: true };
   }
 
@@ -191,33 +208,28 @@
 
     const running = {};
     let bal = 0;
-    for (const t of active) {
-      if (t.to === 'DRAWER') bal += t.amount;
-      if (t.from === 'DRAWER') bal -= t.amount;
-      running[t.id] = bal;
-    }
+    for (const t of active) { bal += drawerEffect(t); running[t.id] = bal; }
     let drawer = 0, inM = 0, outM = 0;
     for (const t of past) {
       const m = monthKey(t.date) === curM;
-      if (t.to === 'DRAWER') { drawer += t.amount; if (m) inM += t.amount; }
-      if (t.from === 'DRAWER') { drawer -= t.amount; if (m) outM += t.amount; }
+      drawer += drawerEffect(t);
+      if (t.to === 'DRAWER' && m) inM += t.amount;
+      if (t.from === 'DRAWER' && m) outM += t.amount;
     }
-    let futureNet = 0;
-    for (const t of future) {
-      if (t.to === 'DRAWER') futureNet += t.amount;
-      if (t.from === 'DRAWER') futureNet -= t.amount;
-    }
+    const futureNet = future.reduce((s, t) => s + drawerEffect(t), 0);
 
     const people = {};
     for (const p of PEOPLE) {
       const recv = past.filter((t) => t.to === p);
       const gave = past.filter((t) => t.from === p);
       const fromDrawer = recv.filter((t) => t.from === 'DRAWER');
-      const sum = (a) => a.reduce((s, t) => s + t.amount, 0);
       const inMonth = (a) => a.filter((t) => monthKey(t.date) === curM);
       const dates = [...new Set(fromDrawer.map((t) => t.date))].sort();
       const gaps = [];
       for (let i = Math.max(1, dates.length - 6); i < dates.length; i++) gaps.push(dayDiff(dates[i], dates[i - 1]));
+      const byReason = {};
+      for (const t of recv) byReason[t.reason] = (byReason[t.reason] || 0) + t.amount;
+      const top = Object.entries(byReason).sort((a, b) => b[1] - a[1])[0];
       people[p] = {
         month: sum(inMonth(recv)),
         monthCount: inMonth(recv).length,
@@ -226,6 +238,7 @@
         net: sum(recv) - sum(gave),
         last: recv[recv.length - 1] || null,
         every: gaps.length >= 2 ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
+        top: top ? top[0] : null,
       };
     }
 
@@ -236,14 +249,20 @@
       if (t.to === 'SCHOOL') { school.out += t.amount; if (m) school.outM += t.amount; }
     }
     school.recent = past.filter((t) => t.from === 'SCHOOL' || t.to === 'SCHOOL').slice(-4).reverse();
+    // incoming from School: this month vs last month vs 6-month average
+    const schoolIn = past.filter((t) => t.from === 'SCHOOL');
+    const inMonthKey = (k) => sum(schoolIn.filter((t) => monthKey(t.date) === k));
+    school.lastM = inMonthKey(addMonths(curM, -1));
+    let six = 0;
+    for (let i = 1; i <= 6; i++) six += inMonthKey(addMonths(curM, -i));
+    school.avg6 = six / 6;
+    school.countM = schoolIn.filter((t) => monthKey(t.date) === curM).length;
+    school.lastIn = schoolIn[schoolIn.length - 1] || null;
+    school.schedM = sum(future.filter((t) => t.from === 'SCHOOL' && monthKey(t.date) === curM));
 
     // last 6 months of cash taken from the drawer, per person
     const months = [];
-    const now = parseYmd(T);
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      months.push({ key: ymd(d).slice(0, 7), vals: Object.fromEntries(PEOPLE.map((p) => [p, 0])), total: 0 });
-    }
+    for (let i = 5; i >= 0; i--) months.push({ key: addMonths(curM, -i), vals: Object.fromEntries(PEOPLE.map((p) => [p, 0])), total: 0 });
     const mIdx = Object.fromEntries(months.map((m, i) => [m.key, i]));
     for (const t of past) {
       if (t.from !== 'DRAWER' || !PEOPLE.includes(t.to)) continue;
@@ -253,8 +272,8 @@
       months[i].total += t.amount;
     }
 
-    const lastAdded = state.txns.slice().sort(byEntry)[0] || null;
-    return { T, drawer, inM, outM, futureNet, future, running, people, school, months, lastAdded };
+    const lastAdded = state.txns.filter((t) => t.status !== 'removed').sort(byEntry)[0] || null;
+    return { T, curM, drawer, inM, outM, futureNet, future, past, running, people, school, months, lastAdded };
   }
 
   // ---------- Rendering ----------
@@ -264,6 +283,7 @@
     renderSync();
     renderBanner();
     renderHero();
+    renderSchoolBig();
     renderPeople();
     renderChart();
     renderSide();
@@ -285,6 +305,9 @@
     if (MODE === 'local') {
       b.hidden = false;
       b.innerHTML = '<b>Demo mode:</b> not connected to Google Sheets yet, so entries are saved only in this browser. Follow <b>SETUP.md</b> to connect it.';
+    } else if (state.apiV && state.apiV < NEED_API) {
+      b.hidden = false;
+      b.innerHTML = '<b>One step left:</b> update the Google Apps Script (SETUP.md → “Updating the script”) so reasons and edits can be saved.';
     } else b.hidden = true;
   }
 
@@ -300,19 +323,38 @@
     $('#lastEntry').textContent = C.lastAdded ? `${LABEL[C.lastAdded.from]} → ${LABEL[C.lastAdded.to]} ${compact(C.lastAdded.amount)}` : 'No entries yet';
   }
 
+  function renderSchoolBig() {
+    const s = C.school;
+    const max = Math.max(s.inM, s.lastM, s.avg6, 1);
+    const bar = (label, v, cls = '') => `<div class="sb-row ${cls}"><span>${label}</span><div class="sb-track"><i style="width:${Math.max(v > 0 ? 2 : 0, (v / max) * 100)}%"></i></div><b>${compact(v)}</b></div>`;
+    const foot = s.countM
+      ? `${s.countM} entr${s.countM === 1 ? 'y' : 'ies'} this month`
+      : s.lastIn ? `Nothing yet this month · last came ${ago(s.lastIn.date)}` : 'Nothing received from School yet';
+    $('#schoolBig').innerHTML = `
+      <span class="eyebrow">Incoming from School · ${monthLabel(C.curM, false)}</span>
+      <div class="sb-amt">${inr(s.inM)}</div>
+      <div class="sb-foot">${esc(foot)}${s.schedM ? ` · ${inr(s.schedM)} more scheduled` : ''}</div>
+      <div class="sb-bars">
+        ${bar('This month', s.inM, 'now')}
+        ${bar('Last month', s.lastM)}
+        ${bar('6-mo avg', s.avg6)}
+      </div>`;
+  }
+
   function renderPeople() {
     $('#people').innerHTML = PEOPLE.map((p) => {
       const d = C.people[p];
       const last = d.last
         ? `<div>Last got <b>${inr(d.last.amount)}</b> · ${esc(ago(d.last.date))}</div>`
         : '<div>Nothing taken yet</div>';
+      const top = d.top ? `<div>Mostly for <b>${esc(d.top)}</b></div>` : '';
       const every = d.every ? `<div>Usually tops up every <b>~${d.every} days</b></div>` : '';
-      const gave = d.given ? `<div>Returned or passed on <b>${inr(d.given)}</b></div>` : '';
-      return `<button class="person ${state.filter.acct === p ? 'active' : ''}" data-acct="${p}" style="--c:${COLOR[p]}">
+      return `<button class="person" data-person="${p}" style="--c:${COLOR[p]}">
         <div class="p-top"><span class="avatar">${p}</span><span class="p-label">This month</span></div>
         <div class="p-amt">${inr(d.month)}</div>
         <div class="p-sub">${d.monthCount ? `${d.monthCount} time${d.monthCount > 1 ? 's' : ''} this month` : 'None this month'} · all time ${compact(d.net)}</div>
-        <div class="p-meta">${last}${every}${gave}</div>
+        <div class="p-meta">${last}${top}${every}</div>
+        <span class="p-open">Details ›</span>
       </button>`;
     }).join('');
   }
@@ -413,21 +455,38 @@
       if (!f.showRemoved && t.status === 'removed') return false;
       if (f.acct !== 'ALL' && t.from !== f.acct && t.to !== f.acct) return false;
       if (f.month !== 'ALL' && monthKey(t.date) !== f.month) return false;
-      if (q && !(`${t.note} ${LABEL[t.from]} ${LABEL[t.to]} ${t.amount}`.toLowerCase().includes(q))) return false;
+      if (f.reason !== 'ALL' && t.reason !== f.reason) return false;
+      if (q && !(`${t.note} ${t.reason} ${LABEL[t.from]} ${LABEL[t.to]} ${t.amount}`.toLowerCase().includes(q))) return false;
       return true;
     }).sort((a, b) => -chrono(a, b));
   }
 
+  // `who`: show +/− from that person's side (person view); default is the Drawer's side
+  function txnRow(t, { showBal = true, who = 'DRAWER' } = {}) {
+    const into = t.to === who, outof = t.from === who;
+    const sign = into ? '+' : outof ? '−' : '';
+    const removed = t.status === 'removed';
+    const balLine = showBal && (into || outof) && !removed && C.running[t.id] !== undefined ? `<span class="r-bal">Drawer ${inr(C.running[t.id])}</span>` : '';
+    const badges = ' ' + reasonTag(t) + (removed ? ' <span class="badge">Reverted</span>' : '') + (t.date > C.T && !removed ? ' <span class="badge sched">Scheduled</span>' : '');
+    const d = parseYmd(t.date);
+    return `<div class="row ${removed ? 'removed' : ''}">
+      <div class="r-date"><b>${d.getDate()}</b>${d.toLocaleDateString('en-IN', { month: 'short' })}${showBal ? '' : ` ’${String(d.getFullYear()).slice(2)}`}</div>
+      <div>${flowHtml(t, badges)}${t.note ? `<div class="r-note">${esc(t.note)}</div>` : ''}</div>
+      <div class="r-amt ${into ? 'in' : 'out'}">${sign}${inr(t.amount)}${balLine}</div>
+    </div>`;
+  }
+
   function renderLedger() {
-    // account chips
     $('#acctChips').innerHTML = ['ALL', ...ACCOUNTS].map((a) =>
       `<button class="chip ${state.filter.acct === a ? 'on' : ''}" data-acct="${a}">${a === 'ALL' ? 'All' : `<i class="dot" style="--c:${COLOR[a]}"></i>${LABEL[a]}`}</button>`).join('');
-    // months
     const ms = [...new Set(state.txns.map((t) => monthKey(t.date)))].sort().reverse();
     const sel = $('#monthSel');
     if (state.filter.month !== 'ALL' && !ms.includes(state.filter.month)) state.filter.month = 'ALL';
     sel.innerHTML = `<option value="ALL">All months</option>` + ms.map((m) => `<option value="${m}">${monthLabel(m)}</option>`).join('');
     sel.value = state.filter.month;
+    const rs = $('#reasonSel');
+    rs.innerHTML = `<option value="ALL">All reasons</option>` + REASONS.map((r) => `<option>${r}</option>`).join('');
+    rs.value = state.filter.reason;
 
     const list = filtered();
     const activeCount = state.txns.filter((t) => t.status !== 'removed').length;
@@ -435,7 +494,7 @@
     const box = $('#ledgerList');
     if (!state.loaded) { box.innerHTML = '<div class="empty">Loading…</div>'; return; }
     if (!list.length) {
-      box.innerHTML = `<div class="empty">${state.txns.length ? 'No entries match these filters.' : 'No entries yet. Tap <b>Edit</b> at the bottom right to add the first one.'}</div>`;
+      box.innerHTML = `<div class="empty">${activeCount ? 'No entries match these filters.' : 'No entries yet. Tap <b>Edit</b> at the bottom right to add the first one.'}</div>`;
       $('#moreBtn').hidden = true;
       return;
     }
@@ -450,16 +509,7 @@
         const inn = act.filter((x) => x.to === 'DRAWER').reduce((s, x) => s + x.amount, 0);
         html += `<div class="month-head"><b>${monthLabel(mk)}</b><span>Into Drawer ${inr(inn)} · Out of Drawer ${inr(out)}</span></div>`;
       }
-      const into = t.to === 'DRAWER', outof = t.from === 'DRAWER';
-      const sign = into ? '+' : outof ? '−' : '';
-      const removed = t.status === 'removed';
-      const balLine = (into || outof) && !removed && C.running[t.id] !== undefined ? `<span class="r-bal">Drawer ${inr(C.running[t.id])}</span>` : '';
-      const badges = (removed ? ' <span class="badge">Reverted</span>' : '') + (t.date > C.T && !removed ? ' <span class="badge sched">Scheduled</span>' : '');
-      html += `<div class="row ${removed ? 'removed' : ''}">
-        <div class="r-date"><b>${parseYmd(t.date).getDate()}</b>${parseYmd(t.date).toLocaleDateString('en-IN', { month: 'short' })}</div>
-        <div>${flowHtml(t).replace('</div>', badges + '</div>')}${t.note ? `<div class="r-note">${esc(t.note)}</div>` : ''}</div>
-        <div class="r-amt ${into ? 'in' : 'out'}">${sign}${inr(t.amount)}${balLine}</div>
-      </div>`;
+      html += txnRow(t);
     }
     box.innerHTML = html;
     $('#moreBtn').hidden = list.length <= state.limit;
@@ -476,30 +526,35 @@
   }
 
   // ---------- Modal ----------
-  let onModalClose = null;
-  function openModal(html, { wide = false, onClose } = {}) {
-    const m = $('#modal');
+  // Each open swaps in a fresh element, so old click handlers never pile up.
+  function openModal(html, { wide = false } = {}) {
+    const old = $('#modal');
+    const m = old.cloneNode(false);
+    old.replaceWith(m);
     m.className = 'modal' + (wide ? ' wide' : '');
     m.innerHTML = html;
     $('#modalRoot').hidden = false;
     document.body.style.overflow = 'hidden';
-    onModalClose = onClose || null;
     return m;
   }
   function closeModal() {
     $('#modalRoot').hidden = true;
     document.body.style.overflow = '';
     $('#modal').innerHTML = '';
-    if (onModalClose) { const f = onModalClose; onModalClose = null; f(); }
   }
   const head = (title, back) => `<div class="m-head">${back ? `<button class="m-back" data-back>‹ Back</button>` : ''}<h3>${title}</h3><button class="m-close" data-close aria-label="Close">×</button></div>`;
 
-  function setBusy(btn, on, label) {
-    state.busy = on;
-    if (!btn) return;
-    btn.disabled = on;
-    if (on) { btn.dataset.label = btn.innerHTML; btn.innerHTML = `<span class="spinner"></span>${label || 'Saving…'}`; }
-    else if (btn.dataset.label) btn.innerHTML = btn.dataset.label;
+  // Runs an async save with a spinner on the button; always releases the busy flag.
+  async function withBusy(btn, label, fn) {
+    if (state.busy) return;
+    state.busy = true;
+    const prev = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>${label}`; }
+    try { return await fn(); }
+    finally {
+      state.busy = false;
+      if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = prev; }
+    }
   }
 
   // ---------- Passcode ----------
@@ -542,6 +597,7 @@
         state.pass = code; sessionStorage.setItem(PASS_KEY, code);
         if (res.sheetUrl) { state.sheetUrl = res.sheetUrl; sessionStorage.setItem(URL_KEY, res.sheetUrl); }
         updateFab();
+        renderBanner();
         next();
       } catch (e) {
         input.disabled = false; input.value = ''; paint();
@@ -560,10 +616,14 @@
 
   function showActions() {
     const ic = (bg, path) => `<span class="ic" style="background:${bg}"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${path}</svg></span>`;
+    const outdated = MODE === 'sheet' && state.apiV && state.apiV < NEED_API;
     const m = openModal(`${head('What do you want to do?')}
+      ${outdated ? '<div class="notice">The Google Apps Script is the old version. Add and Edit will work only after you update it (SETUP.md → “Updating the script”).</div>' : ''}
       <div class="actions">
         <button class="action" data-act="add">${ic('linear-gradient(140deg,#1d5446,#0f3029)', '<path d="M12 5v14M5 12h14"/>')}
           <div><b>Add Txn</b><small>Record cash moving from one place to another</small></div></button>
+        <button class="action" data-act="edit">${ic('#b7791f', '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>')}
+          <div><b>Edit Previous Txn</b><small>Fix the amount, date, people, reason or remark of an entry</small></div></button>
         <button class="action" data-act="remove">${ic('#b4382f', '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>')}
           <div><b>Remove Txn</b><small>See the latest entries and revert one</small></div></button>
         <button class="action" data-act="major">${ic('#2370cd', '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>')}
@@ -573,7 +633,8 @@
     m.addEventListener('click', (e) => {
       const a = e.target.closest('[data-act]');
       if (a) {
-        if (a.dataset.act === 'add') showAdd();
+        if (a.dataset.act === 'add') showTxnForm();
+        if (a.dataset.act === 'edit') showEditPicker();
         if (a.dataset.act === 'remove') showRemove();
         if (a.dataset.act === 'major') majorEdit();
       }
@@ -581,15 +642,24 @@
     });
   }
 
-  // ---------- Add ----------
-  function showAdd(prefill = {}) {
-    const f = { from: prefill.from || 'DRAWER', to: prefill.to || '', amount: prefill.amount || '', date: prefill.date || today(), note: prefill.note || '' };
+  // ---------- Add / Edit form ----------
+  function showTxnForm({ edit = null, prefill = {}, back = showActions } = {}) {
+    const src = edit || prefill;
+    const f = { from: src.from || 'DRAWER', to: src.to || '', reason: src.reason || '', amount: src.amount || '', date: src.date || today(), note: src.note || '' };
+    if (!edit && prefill.reason === undefined) f.reason = '';
     const picker = (name) => `<div class="pick" data-pick="${name}">${ACCOUNTS.map((a) => `<button type="button" data-v="${a}" style="--c:${COLOR[a]}"><i class="dot" style="--c:${COLOR[a]}"></i>${LABEL[a]}</button>`).join('')}</div>`;
     const yest = ymd(new Date(Date.now() - 864e5));
-    const m = openModal(`${head('Add transaction', true)}
-      <form id="addForm" autocomplete="off">
+    const m = openModal(`${head(edit ? 'Edit transaction' : 'Add transaction', true)}
+      <form id="txForm" autocomplete="off">
         <div class="field"><span class="lbl">From</span>${picker('from')}</div>
         <div class="field"><span class="lbl">To</span>${picker('to')}</div>
+        <div class="field">
+          <label for="fReason">Reason <span class="req">required</span></label>
+          <select class="input" id="fReason" required>
+            <option value="" disabled ${f.reason ? '' : 'selected'}>Choose a reason…</option>
+            ${REASONS.map((r) => `<option ${r === f.reason ? 'selected' : ''}>${r}</option>`).join('')}
+          </select>
+        </div>
         <div class="field">
           <label for="fAmt">Amount</label>
           <div class="amt-wrap"><span>₹</span><input class="input amt" id="fAmt" inputmode="decimal" placeholder="0" value="${esc(f.amount)}"></div>
@@ -601,31 +671,33 @@
           <div class="quick"><button type="button" data-date="${today()}">Today</button><button type="button" data-date="${yest}">Yesterday</button></div>
         </div>
         <div class="field">
-          <label for="fNote">Note <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></label>
+          <label for="fNote">Remark <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional)</span></label>
           <input class="input" id="fNote" maxlength="140" placeholder="e.g. groceries, fees, petrol" value="${esc(f.note)}">
         </div>
         <div class="preview" id="fPrev"></div>
-        <button class="btn primary block" id="fSave" type="submit">Save transaction</button>
+        <button class="btn primary block" id="fSave" type="submit">${edit ? 'Save changes' : 'Save transaction'}</button>
         <div class="err" id="fErr"></div>
       </form>`, { wide: true });
 
-    const amtEl = $('#fAmt', m), dateEl = $('#fDate', m), noteEl = $('#fNote', m);
+    const amtEl = $('#fAmt', m), dateEl = $('#fDate', m), noteEl = $('#fNote', m), reasonEl = $('#fReason', m);
     const amount = () => { const v = parseFloat(String(amtEl.value).replace(/[,₹\s]/g, '')); return isFinite(v) ? v : 0; };
     const sync = () => {
+      f.reason = reasonEl.value;
       $$('[data-pick="from"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.from); });
       $$('[data-pick="to"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.to); b.disabled = b.dataset.v === f.from; });
-      const a = amount();
-      const ok = f.from && f.to && f.from !== f.to && a > 0 && /^\d{4}-\d{2}-\d{2}$/.test(dateEl.value);
+      const a = amount(), d = dateEl.value;
+      const ok = f.from && f.to && f.from !== f.to && a > 0 && f.reason && /^\d{4}-\d{2}-\d{2}$/.test(d);
       $('#fSave', m).disabled = !ok || state.busy;
       const prev = $('#fPrev', m);
       if (f.from && f.to && a > 0) {
-        const when = dateEl.value ? fmtDate(dateEl.value) : '';
-        const tag = dateEl.value > today() ? ' <span class="badge sched">Scheduled</span>' : dateEl.value < today() ? ' <span class="badge">Backdated</span>' : '';
-        let after = '';
-        if (f.from === 'DRAWER') after = `<br>Drawer will have <b>${inr(C.drawer - a)}</b> left.`;
-        if (f.to === 'DRAWER') after = `<br>Drawer will have <b>${inr(C.drawer + a)}</b>.`;
-        prev.innerHTML = `<b>${inr(a)}</b> from <b>${LABEL[f.from]}</b> to <b>${LABEL[f.to]}</b> on <b>${when}</b>${tag}${after}`;
-      } else prev.textContent = 'Pick From, To and an amount.';
+        const tag = d > today() ? ' <span class="badge sched">Scheduled</span>' : d < today() ? ' <span class="badge">Backdated</span>' : '';
+        let base = C.drawer;
+        if (edit && edit.status !== 'removed' && edit.date <= C.T) base -= drawerEffect(edit);
+        const eff = d <= C.T ? drawerEffect({ from: f.from, to: f.to, amount: a }) : 0;
+        const after = eff ? `<br>Drawer will have <b>${inr(base + eff)}</b>${eff < 0 ? ' left' : ''}.` : '';
+        prev.innerHTML = `<b>${inr(a)}</b> from <b>${LABEL[f.from]}</b> to <b>${LABEL[f.to]}</b> on <b>${d ? fmtDate(d) : '?'}</b>${tag}` +
+          (f.reason ? ` · for <b>${esc(f.reason)}</b>` : ' · <span class="warn">choose a reason</span>') + after;
+      } else prev.textContent = 'Pick From, To, a reason and an amount.';
     };
     sync();
     m.addEventListener('click', (e) => {
@@ -640,26 +712,55 @@
       if (ab) { amtEl.value = ab.dataset.add === 'clear' ? '' : String(amount() + Number(ab.dataset.add)); sync(); }
       const db = e.target.closest('[data-date]');
       if (db) { dateEl.value = db.dataset.date; sync(); }
-      if (e.target.closest('[data-back]')) showActions();
+      if (e.target.closest('[data-back]')) back();
     });
     amtEl.addEventListener('input', sync);
     dateEl.addEventListener('input', sync);
-    $('#addForm', m).addEventListener('submit', async (e) => {
+    reasonEl.addEventListener('change', sync);
+    $('#txForm', m).addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (state.busy) return;
-      const txn = { id: newId(), date: dateEl.value, from: f.from, to: f.to, amount: Math.round(amount() * 100) / 100, note: noteEl.value.trim() };
-      const btn = $('#fSave', m);
-      setBusy(btn, true);
+      if (MODE === 'sheet' && state.apiV < NEED_API) {
+        $('#fErr', m).textContent = 'Update the Google Apps Script first (SETUP.md → “Updating the script”), otherwise the reason can’t be saved.';
+        return;
+      }
+      const txn = { id: edit ? edit.id : newId(), date: dateEl.value, from: f.from, to: f.to, reason: f.reason, amount: Math.round(amount() * 100) / 100, note: noteEl.value.trim() };
       $('#fErr', m).textContent = '';
       try {
-        await post('add', { txn });
-        setBusy(btn, false);
+        await withBusy($('#fSave', m), 'Saving…', () => post(edit ? 'edit' : 'add', { txn }));
         closeModal();
-        toast(`Saved: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`, { action: 'Add another', onAction: () => showAdd({ from: txn.from, date: txn.date }) });
+        if (edit) toast(`Updated: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`);
+        else toast(`Saved: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`, { action: 'Add another', onAction: () => showTxnForm({ prefill: { from: txn.from, date: txn.date } }) });
       } catch (err) {
-        setBusy(btn, false); sync();
+        if (!m.isConnected) return;
+        sync();
         $('#fErr', m).textContent = err.message;
-        if (!state.pass) askPasscode(() => showAdd({ ...f, amount: amtEl.value, date: dateEl.value, note: noteEl.value }));
+        if (!state.pass) askPasscode(() => showTxnForm({ edit, prefill: { ...f, amount: amtEl.value, date: dateEl.value, note: noteEl.value }, back }));
+      }
+    });
+  }
+
+  // ---------- Pick an entry to edit ----------
+  function showEditPicker() {
+    const all = state.txns.filter((t) => t.status !== 'removed').sort(byEntry);
+    const m = openModal(`${head('Edit previous transaction', true)}
+      <input class="input" id="edSearch" type="search" placeholder="Search by name, reason, remark or amount…" style="margin-bottom:12px">
+      <div class="rm-list" id="edList"></div>`, { wide: true });
+    const draw = () => {
+      const q = $('#edSearch', m).value.trim().toLowerCase();
+      const list = (q ? all.filter((t) => `${LABEL[t.from]} ${LABEL[t.to]} ${t.reason} ${t.note} ${t.amount} ${fmtDate(t.date)}`.toLowerCase().includes(q)) : all).slice(0, 25);
+      $('#edList', m).innerHTML = list.length ? list.map((t) => `<button class="rm-item pickable" data-edit="${esc(t.id)}">
+          <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(t.reason)}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
+          <div class="amt">${inr(t.amount)}</div><span class="chev">›</span>
+        </button>`).join('') : '<div class="empty">No entries found.</div>';
+    };
+    draw();
+    $('#edSearch', m).addEventListener('input', draw);
+    m.addEventListener('click', (e) => {
+      if (e.target.closest('[data-back]')) return showActions();
+      const b = e.target.closest('[data-edit]');
+      if (b) {
+        const t = state.txns.find((x) => x.id === b.dataset.edit);
+        if (t) showTxnForm({ edit: t, back: showEditPicker });
       }
     });
   }
@@ -667,11 +768,11 @@
   // ---------- Remove ----------
   function showRemove() {
     const recent = state.txns.filter((t) => t.status !== 'removed').sort(byEntry).slice(0, 15);
-    const reverted = state.txns.filter((t) => t.status === 'removed').sort((a, b) => String(b.removedAt).localeCompare(String(a.removedAt))).slice(0, 5);
+    const reverted = state.txns.filter((t) => t.status === 'removed').sort((a, b) => String(b.removedAt).localeCompare(String(a.removedAt))).slice(0, 10);
     const item = (t, kind) => `<div class="rm-item">
-        <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)}${t.addedAt ? ' · added ' + esc(agoTime(t.addedAt)) : ''}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
+        <div class="info">${flowHtml(t)}<small>${fmtDate(t.date)} · ${esc(t.reason)}${t.addedAt ? ' · added ' + esc(agoTime(t.addedAt)) : ''}${t.note ? ' · ' + esc(t.note) : ''}</small></div>
         <div class="amt">${inr(t.amount)}</div>
-        <button class="btn small ${kind === 'remove' ? 'ghost' : 'ghost'}" data-${kind}="${esc(t.id)}">${kind === 'remove' ? 'Revert' : 'Restore'}</button>
+        <button class="btn small ghost" data-${kind}="${esc(t.id)}">${kind === 'remove' ? 'Revert' : 'Restore'}</button>
       </div>`;
     const m = openModal(`${head('Remove transaction', true)}
       <p class="muted" style="margin:-6px 0 14px">Latest entries first. Reverting takes the entry out of every total. It stays in the sheet marked “Removed”, so you can restore it later.</p>
@@ -689,16 +790,77 @@
         return;
       }
       const t = state.txns.find((x) => x.id === id);
-      setBusy(rb, true, '');
       try {
-        await post(isRemove ? 'remove' : 'restore', { id });
-        showRemove();
+        await withBusy(rb, '', () => post(isRemove ? 'remove' : 'restore', { id }));
+        if (m.isConnected) showRemove();
         if (isRemove) toast(`Reverted ${LABEL[t.from]} → ${LABEL[t.to]} ${inr(t.amount)}`, { action: 'Undo', onAction: () => post('restore', { id }).then(() => toast('Restored')).catch((er) => toast(er.message, { error: true })) });
-        else toast('Restored');
+        else toast(`Restored ${LABEL[t.from]} → ${LABEL[t.to]} ${inr(t.amount)}`);
       } catch (err) {
-        setBusy(rb, false);
         toast(err.message, { error: true });
       }
+    });
+  }
+
+  // ---------- Person detail (public, no passcode) ----------
+  const PERIODS = [['month', 'This month'], ['3m', 'Last 3 months'], ['fy', 'This FY'], ['all', 'All time']];
+  function inPeriod(date, period) {
+    const T = today();
+    if (date > T) return false;
+    if (period === 'month') return monthKey(date) === monthKey(T);
+    if (period === '3m') return date >= addMonths(monthKey(T), -2) + '-01';
+    if (period === 'fy') {
+      const y = +T.slice(0, 4), m = +T.slice(5, 7);
+      return date >= `${m >= 4 ? y : y - 1}-04-01`;
+    }
+    return true;
+  }
+
+  function showPerson(p, view = {}) {
+    const v = { period: view.period || 'all', reason: view.reason || null };
+    const active = state.txns.filter((t) => t.status !== 'removed' && inPeriod(t.date, v.period));
+    const recv = active.filter((t) => t.to === p).sort((a, b) => -chrono(a, b));
+    const gave = active.filter((t) => t.from === p).sort((a, b) => -chrono(a, b));
+    const total = sum(recv);
+    const periodChips = `<div class="chips period">${PERIODS.map(([k, l]) => `<button class="chip ${v.period === k ? 'on' : ''}" data-period="${k}">${l}</button>`).join('')}</div>`;
+    const title = `<div class="m-head"><div class="mini-title" style="margin:0"><span class="avatar" style="background:${COLOR[p]}">${p}</span><div><h3>${p}</h3><span class="muted">What the cash was taken for</span></div></div><button class="m-close" data-close aria-label="Close">×</button></div>`;
+    let body;
+    if (!v.reason) {
+      const rows = REASONS.map((r) => {
+        const list = recv.filter((t) => t.reason === r);
+        const amt = sum(list);
+        const pct = total ? (amt / total) * 100 : 0;
+        return `<button class="reason-row ${amt ? '' : 'zero'}" data-reason="${esc(r)}" ${amt ? '' : 'disabled'}>
+          <div class="rr-top"><span>${esc(r)}</span><b>${inr(amt)}</b></div>
+          <div class="rr-bar"><i style="width:${pct}%;background:${COLOR[p]}"></i></div>
+          <div class="rr-sub">${list.length} entr${list.length === 1 ? 'y' : 'ies'}${amt ? ` · ${Math.round(pct)}%` : ''}${amt ? '<span class="chev">›</span>' : ''}</div>
+        </button>`;
+      }).join('');
+      body = `
+        <div class="kv" style="margin-bottom:16px">
+          <div><span>Taken</span><b>${inr(total)}</b><small class="muted">${recv.length} entr${recv.length === 1 ? 'y' : 'ies'}</small></div>
+          <div><span>Returned / passed on</span><b>${inr(sum(gave))}</b><small class="muted">${gave.length} entr${gave.length === 1 ? 'y' : 'ies'}</small></div>
+        </div>
+        <div class="rm-sub" style="margin-top:0">For what · tap a reason for its history</div>
+        <div class="reason-list">${rows}</div>
+        ${gave.length ? `<button class="reason-row" data-reason="__gave"><div class="rr-top"><span>Returned / passed on</span><b>${inr(sum(gave))}</b></div><div class="rr-sub">${gave.length} entr${gave.length === 1 ? 'y' : 'ies'}<span class="chev">›</span></div></button>` : ''}
+        <button class="btn ghost block" data-all style="margin-top:14px">See every entry for ${p}</button>`;
+    } else {
+      const list = v.reason === '__all' ? active.filter((t) => t.from === p || t.to === p).sort((a, b) => -chrono(a, b))
+        : v.reason === '__gave' ? gave : recv.filter((t) => t.reason === v.reason);
+      const name = v.reason === '__all' ? 'All entries' : v.reason === '__gave' ? 'Returned / passed on' : v.reason;
+      body = `
+        <button class="m-back" data-rback style="margin-bottom:10px">‹ All reasons</button>
+        <div class="detail-head"><div><h3>${esc(name)}</h3><span class="muted">${list.length} entr${list.length === 1 ? 'y' : 'ies'}</span></div><b>${inr(sum(list))}</b></div>
+        <div class="detail-list">${list.length ? list.map((t) => txnRow(t, { showBal: false, who: p })).join('') : '<div class="empty">No entries in this period.</div>'}</div>`;
+    }
+    const m = openModal(`${title}${periodChips}${body}`, { wide: true });
+    m.addEventListener('click', (e) => {
+      const pc = e.target.closest('[data-period]');
+      if (pc) return showPerson(p, { ...v, period: pc.dataset.period });
+      const rr = e.target.closest('[data-reason]');
+      if (rr && !rr.disabled) return showPerson(p, { ...v, reason: rr.dataset.reason });
+      if (e.target.closest('[data-all]')) return showPerson(p, { ...v, reason: '__all' });
+      if (e.target.closest('[data-rback]')) return showPerson(p, { period: v.period });
     });
   }
 
@@ -722,8 +884,8 @@
   }
 
   function downloadCsv() {
-    const rows = [['Date', 'From', 'To', 'Amount', 'Note', 'Status', 'Added At']];
-    state.txns.slice().sort(chrono).forEach((t) => rows.push([t.date, LABEL[t.from] || t.from, LABEL[t.to] || t.to, t.amount, t.note, t.status === 'removed' ? 'Removed' : 'Active', t.addedAt]));
+    const rows = [['Date', 'From', 'To', 'Amount', 'Reason', 'Remark', 'Status', 'Added At']];
+    state.txns.slice().sort(chrono).forEach((t) => rows.push([t.date, LABEL[t.from] || t.from, LABEL[t.to] || t.to, t.amount, t.reason, t.note, t.status === 'removed' ? 'Removed' : 'Active', t.addedAt]));
     const csv = rows.map((r) => r.map((c) => { const s = String(c ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
@@ -741,20 +903,17 @@
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modalRoot').hidden) closeModal(); });
 
     $('#people').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-acct]');
-      if (!b) return;
-      state.filter.acct = state.filter.acct === b.dataset.acct ? 'ALL' : b.dataset.acct;
-      state.limit = PAGE;
-      renderPeople(); renderLedger();
-      if (state.filter.acct !== 'ALL') $('#ledger').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const b = e.target.closest('[data-person]');
+      if (b) showPerson(b.dataset.person);
     });
     $('#acctChips').addEventListener('click', (e) => {
       const b = e.target.closest('[data-acct]');
       if (!b) return;
       state.filter.acct = b.dataset.acct; state.limit = PAGE;
-      renderPeople(); renderLedger();
+      renderLedger();
     });
     $('#monthSel').addEventListener('change', (e) => { state.filter.month = e.target.value; state.limit = PAGE; renderLedger(); });
+    $('#reasonSel').addEventListener('change', (e) => { state.filter.reason = e.target.value; state.limit = PAGE; renderLedger(); });
     let qT;
     $('#searchBox').addEventListener('input', (e) => { clearTimeout(qT); qT = setTimeout(() => { state.filter.q = e.target.value; state.limit = PAGE; renderLedger(); }, 150); });
     $('#showRemoved').addEventListener('change', (e) => { state.filter.showRemoved = e.target.checked; renderLedger(); });
@@ -778,7 +937,6 @@
 
     let rT;
     window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => C && renderChart(), 120); });
-    // refresh when coming back to the tab
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && MODE === 'sheet' && (!state.lastSync || Date.now() - state.lastSync > 60000)) load({ silent: true });
     });
@@ -794,6 +952,7 @@
       state.txns = c.txns.map(normTxn).filter(Boolean);
       state.loaded = true;
       state.lastSync = c.at ? new Date(c.at) : null;
+      if (MODE === 'sheet' && c.v) state.apiV = c.v;
     }
     render();
     load({ silent: !!c });
