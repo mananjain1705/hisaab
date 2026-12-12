@@ -9,7 +9,7 @@ Static site (plain HTML/CSS/JS, no build). `index.html` is in the root and is se
 ## Workflow rule
 On every edit the user requests:
 1. Update the files.
-2. Commit with a short message.
+2. Run `python tools/bump_version.py` (stamps a new build so phones load the new version instead of a cached one), then commit with a short message.
 3. Push to `main` so the live site updates automatically.
 4. If anything in `apps-script/` changed, also deploy the backend with clasp (already set up and logged in).
    Run in **PowerShell** (Git Bash breaks the npm shim):

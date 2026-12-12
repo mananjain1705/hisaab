@@ -24,6 +24,7 @@
   const DATA_START = '2026-11'; // records start Nov 2026: never show months before this
   const TO_ACCOUNTS = ACCOUNTS.filter((a) => a !== 'SCHOOL'); // School never takes money directly
   const PAGE = 60;
+  const BUILD = '20261212061944'; // stamped by tools/bump_version.py on every release
 
   // ---------- State ----------
   const state = {
@@ -1148,8 +1149,26 @@
     setInterval(renderSync, 30000);
   }
 
+  // ---------- Auto-update ----------
+  // Browsers keep old copies of the site for a while. On open (and when the tab comes back),
+  // compare our BUILD with version.json on the server and reload once if a newer one is out.
+  async function checkForUpdate() {
+    if (BUILD === 'dev' || location.protocol === 'file:') return;
+    try {
+      const res = await fetch('version.json?_=' + Date.now(), { cache: 'no-store' });
+      const { build } = await res.json();
+      const key = 'hisaab.reloaded.' + build;
+      if (build && build !== BUILD && !sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key, '1');
+        location.reload();
+      }
+    } catch (e) { /* offline: keep going */ }
+  }
+
   // ---------- Boot ----------
   function boot() {
+    checkForUpdate();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
     bind();
     updateFab();
     const c = readCache();
