@@ -11,8 +11,9 @@ passcode can **add, revert or edit**.
 ## 2. Add the script
 1. In the sheet, open **Extensions → Apps Script**.
 2. Delete what's there and paste the full contents of [`apps-script/Code.gs`](apps-script/Code.gs).
-3. On the line `const PASSCODE = 'CHANGE_ME';`, replace `CHANGE_ME` with your passcode.
-   (Do this only inside Apps Script, never in this repo, because the repo is public.)
+3. Click **+ → Script** to add a second file named `Secret`, and put just this line in it
+   (with your passcode): `const PASSCODE = '1234';`
+   (The passcode lives only there, never in this repo, because the repo is public.)
 4. Click **Save**.
 5. In the function dropdown at the top, choose `setup` and click **Run**.
    Google will ask for permission: choose your account → *Advanced* → *Go to project* → *Allow*.
@@ -35,15 +36,26 @@ window.HISAAB_CONFIG = {
 
 Then commit and push (or just ask Claude to do it).
 
-## Updating the script (whenever Code.gs changes)
+## Automatic script updates (one-time setup, so Claude can push script changes)
+Website changes (HTML/CSS/JS) already go live automatically. This setup lets Claude also
+update the Google Apps Script by itself, using Google's `clasp` tool.
+
+1. Install **Node.js LTS** from <https://nodejs.org> (default options), then restart VS Code.
+2. Turn on the Apps Script API: open <https://script.google.com/home/usersettings> and switch
+   **Google Apps Script API** to **On**.
+3. Tell Claude "Node is installed". Claude then installs `clasp` and runs `clasp login`.
+   A browser tab opens; sign in with the Google account that owns the sheet and click **Allow**.
+
+After this, Claude pushes `Code.gs` + `Secret.gs` and updates the existing deployment, so the
+web-app URL never changes.
+
+## Updating the script by hand (only if automatic updates aren't set up)
 1. Open the sheet → **Extensions → Apps Script**.
-2. Select everything in `Code.gs`, delete it, and paste the new contents of
-   [`apps-script/Code.gs`](https://github.com/mananjain1705/hisaab/blob/main/apps-script/Code.gs)
-   (use the copy icon on the GitHub page).
-3. Put your passcode back on the `const PASSCODE = 'CHANGE_ME';` line, then click **Save**.
-4. Click **Deploy → Manage deployments**, then the pencil icon (Edit). Under **Version**,
-   choose **New version** and click **Deploy**. The URL stays the same, so the website needs no change.
-5. Optional: run `setup` once to refresh the `Summary` tab.
+2. Replace everything in `Code.gs` with the contents of
+   [`apps-script/Code.gs`](https://github.com/mananjain1705/hisaab/blob/main/apps-script/Code.gs).
+3. Make sure a `Secret.gs` file exists containing `const PASSCODE = '…';` with your passcode
+   (the passcode line is no longer inside `Code.gs`). Click **Save**.
+4. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.** The URL stays the same.
 
 Missing columns (such as **Reason**) are added to the sheet automatically the next time the site loads.
 

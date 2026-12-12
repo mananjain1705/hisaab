@@ -9,9 +9,12 @@
  * sheet. Missing columns (e.g. "Reason" after an upgrade) are added automatically.
  */
 
-// ⚠️ Put your 4-digit passcode here AFTER pasting into Apps Script.
-// Never commit the real passcode to the public GitHub repo.
-const PASSCODE = 'CHANGE_ME';
+// The passcode is NOT in this file. It lives in a second script file named
+// Secret.gs containing one line:   const PASSCODE = '1234';
+// Secret.gs is never committed to the public GitHub repo.
+function passcode_() {
+  try { return String(PASSCODE); } catch (e) { return ''; }
+}
 
 const API_VERSION = 2;
 const SHEET_NAME = 'Transactions';
@@ -42,7 +45,8 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: 'Bad request' });
   }
-  if (String(body.pass || '') !== PASSCODE || PASSCODE === 'CHANGE_ME') {
+  const pc = passcode_();
+  if (!pc || pc === 'CHANGE_ME' || String(body.pass || '') !== pc) {
     return json_({ ok: false, code: 'BAD_PASS', error: 'Wrong passcode' });
   }
   const lock = LockService.getScriptLock();

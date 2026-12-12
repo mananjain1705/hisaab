@@ -1,0 +1,5 @@
+# Apps Script passcode: lives only on this PC and in Google, never on GitHub
+apps-script/Secret.gs
+# clasp project link (local only)
+apps-script/.clasp.json
+.clasprc.json
