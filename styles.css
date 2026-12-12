@@ -69,7 +69,7 @@ body {
 h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 h2 { font-size: 17px; }
 button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; }
+button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .muted { color: var(--ink-2); font-size: 13px; }
 [hidden] { display: none !important; }
@@ -175,7 +175,7 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
 .person::before {
   content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--c);
 }
-.person:hover { transform: translateY(-2px); border-color: var(--line-2); }
+@media (hover: hover) { .person:hover { transform: translateY(-2px); border-color: var(--line-2); } }
 .person.active { border-color: var(--c); box-shadow: 0 0 0 1px var(--c), var(--shadow); }
 .p-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .avatar {
@@ -334,7 +334,7 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
   box-shadow: 0 10px 28px rgba(15, 48, 41, .38), inset 0 0 0 1px rgba(255, 255, 255, .08);
   transition: transform .15s;
 }
-.fab:hover { transform: translateY(-2px); }
+@media (hover: hover) { .fab:hover { transform: translateY(-2px); } }
 .fab svg { color: var(--gold); }
 .fab .lock-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gold); }
 
@@ -342,7 +342,7 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
 .modal-root { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; }
 .scrim { position: absolute; inset: 0; background: rgba(10, 14, 12, .45); backdrop-filter: blur(3px); animation: fade .18s; }
 .modal {
-  position: relative; width: 100%; max-width: 480px; max-height: calc(100vh - 32px); overflow: auto;
+  position: relative; width: 100%; max-width: 480px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   background: var(--card); border-radius: 22px; box-shadow: var(--shadow-lg); padding: 22px;
   animation: pop .2s cubic-bezier(.2, .9, .3, 1.2);
 }
@@ -351,8 +351,8 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
 @keyframes pop { from { opacity: 0; transform: translateY(14px) scale(.98); } }
 .m-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 10px; }
 .m-head h3 { font-size: 19px; }
-.m-close { border: 0; background: var(--card-2); width: 34px; height: 34px; border-radius: 50%; font-size: 18px; color: var(--ink-2); }
-.m-back { border: 0; background: none; color: var(--ink-2); font-size: 14px; padding: 0; display: inline-flex; gap: 4px; align-items: center; }
+.m-close { border: 0; background: var(--card-2); width: 38px; height: 38px; flex: none; border-radius: 50%; font-size: 18px; color: var(--ink-2); }
+.m-back { border: 0; background: none; color: var(--ink-2); font-size: 14px; padding: 8px 8px 8px 0; display: inline-flex; gap: 4px; align-items: center; }
 .field { margin-bottom: 16px; }
 .field > label, .field > .lbl { display: block; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 8px; }
 .pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
@@ -426,7 +426,7 @@ select.input { appearance: auto; cursor: pointer; }
   display: flex; align-items: center; gap: 14px; text-align: left; padding: 16px; border-radius: 16px;
   border: 1px solid var(--line); background: var(--card-2); transition: border-color .15s, transform .1s;
 }
-.action:hover { border-color: var(--line-2); transform: translateY(-1px); }
+@media (hover: hover) { .action:hover { border-color: var(--line-2); transform: translateY(-1px); } }
 .action .ic { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; flex: none; color: #fff; }
 .action b { display: block; font-size: 16px; }
 .action small { color: var(--ink-2); font-size: 13px; }
@@ -470,18 +470,42 @@ select.input { appearance: auto; cursor: pointer; }
 @media (max-width: 560px) {
   .sc-table .c-n { display: none; }
   main { padding: 0 14px; gap: 18px; }
-  .top { padding: 16px 14px 14px; }
+  .top { padding: max(16px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 14px max(14px, env(safe-area-inset-left)); }
   .sync #syncText { max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hero { padding: 22px 20px; border-radius: 20px; }
   .hero-stats { grid-template-columns: 1fr 1fr; }
   .hero-stats .stat:last-child { grid-column: span 2; }
   .people { gap: 10px; }
+  .section-head { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .p-meta { font-size: 12.5px; gap: 3px; }
+  .p-sub { font-size: 12px; }
   .person { padding: 14px; }
   .p-amt { font-size: 24px; }
   .card { padding: 16px; }
   .row { grid-template-columns: 48px 1fr auto; gap: 10px; }
   .modal-root { place-items: end center; padding: 0; }
-  .modal { border-radius: 22px 22px 0 0; max-height: 92vh; padding-bottom: max(22px, env(safe-area-inset-bottom)); }
+  .modal { border-radius: 22px 22px 0 0; max-height: 92vh; max-height: 92dvh; padding: 18px 16px max(22px, env(safe-area-inset-bottom)); }
+  /* iPhones zoom into any field under 16px: keep every input at 16px */
+  input, select, textarea, .input, .filter-row select, .filter-row input[type=search] { font-size: 16px; }
+  .input.amt { font-size: 24px; }
+  input[type=date].input { -webkit-appearance: none; appearance: none; min-height: 48px; display: block; text-align: left; }
+  /* period chips scroll sideways instead of wrapping */
+  .chips.period { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -16px; padding-right: 16px; }
+  .chips.period::-webkit-scrollbar { display: none; }
+  .chips.period .chip { flex: none; }
+  /* entry lists: let details wrap to two lines instead of cutting off */
+  .rm-item { padding: 11px 12px; gap: 10px; }
+  .rm-item .info small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .rm-item .amt { font-size: 14.5px; }
+  .pick { gap: 6px; }
+  .pick button { padding: 11px 4px; }
+  .m-head h3 { font-size: 17px; }
+  .sc-kpi b { font-size: 22px; }
+  .sc-kpi.main b { font-size: 26px; }
+  .school-sec { padding: 16px; }
+  .sb-row { grid-template-columns: 76px 1fr 52px; }
+  .detail-head > b { font-size: 21px; }
+  .toast-wrap { bottom: calc(86px + env(safe-area-inset-bottom)); }
   .pin i { width: 48px; height: 56px; }
   .fab { padding: 14px 18px 14px 16px; }
 }
