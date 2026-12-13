@@ -21,10 +21,12 @@
   const LOCAL_PASS_HASH = 'uxp69gmkmo'; // demo mode only; the real check happens in Apps Script
   const NEED_API = 2; // Apps Script version that supports reasons + edits
   const NEED_PENDING = 3; // Apps Script version that supports pending entries
+  const NEED_NEW_REASON = 4; // Apps Script version that remembers new reasons
+  const MAX_REASON = 40;
   const DATA_START = '2026-11'; // records start Nov 2026: never show months before this
   const TO_ACCOUNTS = ACCOUNTS.filter((a) => a !== 'SCHOOL'); // School never takes money directly
   const PAGE = 60;
-  const BUILD = '20261213105715'; // stamped by tools/bump_version.py on every release
+  const BUILD = '20261213151659'; // stamped by tools/bump_version.py on every release
 
   // ---------- State ----------
   const state = {
@@ -33,7 +35,8 @@
     lastSync: null,
     syncing: false,
     offline: false,
-    apiV: MODE === 'local' ? NEED_PENDING : 0,
+    apiV: MODE === 'local' ? NEED_NEW_REASON : 0,
+    reasons: [], // custom reasons saved in the sheet's "Reasons" tab
     pass: sessionStorage.getItem(PASS_KEY) || '',
     sheetUrl: sessionStorage.getItem(URL_KEY) || '',
     filter: { acct: 'ALL', month: 'ALL', reason: 'ALL', q: '', showRemoved: false },
@@ -101,7 +104,14 @@
     const v = parseFloat(m[1]) * mult;
     return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0;
   };
-  const normReason = (r) => REASONS.find((x) => x.toLowerCase() === String(r || '').trim().toLowerCase()) || 'Unspecified';
+  const cleanReason = (r) => String(r || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim();
+  const reasonKey = (r) => cleanReason(r).toLowerCase();
+  // standard reasons keep their spelling; a custom reason is kept as typed; blank = Unspecified
+  const normReason = (r) => {
+    const k = reasonKey(r);
+    if (!k) return 'Unspecified';
+    return REASONS.find((x) => x.toLowerCase() === k) || state.reasons.find((x) => reasonKey(x) === k) || cleanReason(r);
+  };
   const sum = (a) => a.reduce((s, t) => s + t.amount, 0);
   const drawerEffect = (t) => (t.to === 'DRAWER' ? t.amount : 0) - (t.from === 'DRAWER' ? t.amount : 0);
   const acctTag = (a) => `<span class="acct"><span class="dot" style="--c:${COLOR[a] || 'var(--ink-3)'}"></span>${esc(LABEL[a] || a)}</span>`;
@@ -109,6 +119,14 @@
   const isSchoolIncome = (t) => t.from === 'SCHOOL' && t.to === 'DRAWER';
   // money taken out for School = someone took cash with reason "School" (or legacy rows sent straight to School)
   const isForSchool = (t) => t.from !== 'SCHOOL' && ((t.reason === 'School' && PEOPLE.includes(t.to)) || t.to === 'SCHOOL');
+  // every reason to offer: standard ones, then custom ones saved in the sheet or already used
+  const allReasons = () => {
+    const out = [...REASONS];
+    const add = (r) => { r = cleanReason(r); if (r && !out.some((x) => reasonKey(x) === r.toLowerCase())) out.push(r); };
+    state.reasons.forEach(add);
+    state.txns.forEach((t) => { if (!t.kind && !isSchoolIncome(t)) add(t.reason); });
+    return out;
+  };
   const reasonLabel = (t) => (t.kind ? 'Pending repayment' : isSchoolIncome(t) ? 'School income' : t.reason);
   // pending/completed entries are reminders that the Drawer owes someone: never counted in totals
   const isReal = (t) => t.status !== 'removed' && !t.kind;
@@ -151,11 +169,12 @@
     return null;
   }
   function writeCache() {
-    localStorage.setItem(MODE === 'local' ? LOCAL_KEY : CACHE_KEY, JSON.stringify({ txns: state.txns, at: new Date().toISOString(), v: state.apiV }));
+    localStorage.setItem(MODE === 'local' ? LOCAL_KEY : CACHE_KEY, JSON.stringify({ txns: state.txns, reasons: state.reasons, at: new Date().toISOString(), v: state.apiV }));
   }
   function applyData(data) {
     if (MODE === 'sheet' && data.v !== undefined) state.apiV = Number(data.v) || 1;
     else if (MODE === 'sheet' && !state.apiV) state.apiV = 1;
+    if (Array.isArray(data.reasons)) state.reasons = data.reasons.map(cleanReason).filter(Boolean);
     state.txns = (data.txns || []).map(normTxn).filter(Boolean);
     state.loaded = true;
     state.lastSync = new Date();
@@ -167,6 +186,7 @@
   async function load({ silent = false } = {}) {
     if (MODE === 'local') {
       const c = readCache();
+      state.reasons = c && Array.isArray(c.reasons) ? c.reasons : [];
       state.txns = c ? c.txns.map(normTxn).filter(Boolean) : [];
       state.loaded = true; state.lastSync = new Date();
       render();
@@ -224,6 +244,8 @@
     if (action === 'verify') return { ok: true };
     const list = state.txns.slice();
     const find = (id) => { const t = list.find((x) => x.id === id); if (!t) throw new Error('Entry not found'); return t; };
+    const remember = (r) => { r = cleanReason(r); if (r && !allReasons().some((x) => reasonKey(x) === r.toLowerCase())) state.reasons.push(r); };
+    if ((action === 'add' || action === 'edit') && p.txn && !p.txn.kind) remember(p.txn.reason);
     if (action === 'add') {
       list.push(normTxn({ ...p.txn, addedAt: new Date().toISOString(), row: list.length + 2, status: 'active' }));
     } else if (action === 'edit') {
@@ -672,7 +694,7 @@
     sel.innerHTML = `<option value="ALL">All months</option>` + ms.map((m) => `<option value="${m}">${monthLabel(m)}</option>`).join('');
     sel.value = state.filter.month;
     const rs = $('#reasonSel');
-    rs.innerHTML = `<option value="ALL">All reasons</option>` + [...REASONS, 'School income'].map((r) => `<option>${r}</option>`).join('');
+    rs.innerHTML = `<option value="ALL">All reasons</option>` + [...allReasons(), 'School income'].map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
     rs.value = state.filter.reason;
 
     const list = filtered();
@@ -840,6 +862,7 @@
     const f = { from: src.from || 'DRAWER', to: src.to || '', reason: src.reason || '', amount: src.amount || '', date: src.date || today(), note: src.note || '' };
     if (!edit && prefill.reason === undefined) f.reason = '';
     if (edit && isSchoolIncome(edit)) f.reason = '';
+    const typedNew = f.reason && !allReasons().includes(f.reason) ? f.reason : ''; // a new reason not saved yet
     let ack = false; // user accepted the "School money goes to Drawer first" warning
     const opts = { from: ACCOUNTS, to: f.to === 'SCHOOL' ? ACCOUNTS : TO_ACCOUNTS }; // legacy rows may still have To = School
     const picker = (name) => `<div class="pick" data-pick="${name}">${opts[name].map((a) => `<button type="button" data-v="${a}" style="--c:${COLOR[a]}"><i class="dot" style="--c:${COLOR[a]}"></i>${LABEL[a]}</button>`).join('')}</div>`;
@@ -862,8 +885,13 @@
           <label for="fReason">Reason <span class="req">required</span></label>
           <select class="input" id="fReason">
             <option value="" disabled ${f.reason ? '' : 'selected'}>Choose a reason…</option>
-            ${REASONS.map((r) => `<option ${r === f.reason ? 'selected' : ''}>${r}</option>`).join('')}
+            ${allReasons().map((r) => `<option value="${esc(r)}" ${r === f.reason ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+            <option value="__new" ${typedNew ? 'selected' : ''}>＋ New – type your own…</option>
           </select>
+          <div class="new-reason" id="fNewWrap" hidden>
+            <input class="input" id="fNewReason" maxlength="${MAX_REASON}" placeholder="Type the new reason, e.g. Car, Medical, Travel" value="${esc(typedNew)}">
+            <small>Saved as an option for next time, for everyone.</small>
+          </div>
         </div>
         <div class="field">
           <label for="fAmt">Amount</label>
@@ -884,13 +912,18 @@
         <button class="btn primary block" id="fSave" type="submit">${edit ? 'Save changes' : 'Save transaction'}</button>
       </form>`, { wide: true });
 
-    const amtEl = $('#fAmt', m), dateEl = $('#fDate', m), noteEl = $('#fNote', m), reasonEl = $('#fReason', m);
+    const amtEl = $('#fAmt', m), dateEl = $('#fDate', m), noteEl = $('#fNote', m), reasonEl = $('#fReason', m), newEl = $('#fNewReason', m);
+    const isNewReason = () => reasonEl.value === '__new';
     const amount = () => parseAmount(amtEl.value);
     let tried = false; // after the first Save tap, show problems live as they get fixed
     const income = () => !pending && f.from === 'SCHOOL' && f.to === 'DRAWER';
     const noReason = () => pending || income();
     const sync = () => {
-      f.reason = reasonEl.value;
+      $('#fNewWrap', m).hidden = !isNewReason();
+      if (isNewReason()) {
+        const typed = cleanReason(newEl.value);
+        f.reason = allReasons().find((x) => reasonKey(x) === typed.toLowerCase()) || typed; // reuse an existing one if it matches
+      } else f.reason = reasonEl.value;
       const warn = !pending && f.from === 'SCHOOL' && f.to && f.to !== 'DRAWER';
       $('#fWarn', m).hidden = !warn || ack;
       $('#fIncome', m).hidden = !income();
@@ -904,7 +937,8 @@
       if (!f.to) probs.push(['[data-pick="to"]', `Choose ${pending ? 'who is owed' : 'where the money goes TO'}.`]);
       else if (f.from === f.to) probs.push(['[data-pick="to"]', 'From and To must be different.']);
       if (warn && !ack) probs.push(['#fWarn', 'School money should go into the Drawer first: tap “Change To to Drawer” or “Continue anyway”.']);
-      if (!noReason() && !f.reason) probs.push(['#fReasonField', 'Choose a reason.']);
+      if (!noReason() && !f.reason) probs.push(['#fReasonField', isNewReason() ? 'Type the new reason.' : 'Choose a reason.']);
+      else if (!noReason() && f.reason.length > MAX_REASON) probs.push(['#fReasonField', `Keep the reason under ${MAX_REASON} letters.`]);
       if (!(a > 0)) probs.push(['.amt-wrap', String(amtEl.value).trim() ? `Can’t read the amount “${amtEl.value.trim()}”. Type a number like 5000, 5,000 or 5k.` : 'Enter an amount.']);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) probs.push(['#fDate', 'Choose a date.']);
       $$('.invalid', m).forEach((x) => x.classList.remove('invalid'));
@@ -921,7 +955,7 @@
         const eff = !pending && d <= C.T ? drawerEffect({ from: f.from, to: f.to, amount: a }) : 0;
         const after = eff ? `<br>Drawer will have <b>${inr(base + eff)}</b>${eff < 0 ? ' left' : ''}.` : '';
         prev.innerHTML = `<b>${inr(a)}</b> from <b>${LABEL[f.from]}</b> to <b>${LABEL[f.to]}</b> on <b>${d ? fmtDate(d) : '?'}</b>${tag}` +
-          (pending ? ' · <span class="badge pend">Pending</span> reminder only, no totals change' : income() ? ' · <b>School income</b>' : f.reason ? ` · for <b>${esc(f.reason)}</b>` : ' · <span class="warn">choose a reason</span>') + after;
+          (pending ? ' · <span class="badge pend">Pending</span> reminder only, no totals change' : income() ? ' · <b>School income</b>' : f.reason ? ` · for <b>${esc(f.reason)}</b>${isNewReason() && !allReasons().some((x) => reasonKey(x) === f.reason.toLowerCase()) ? ' <span class="badge">new reason</span>' : ''}` : ' · <span class="warn">choose a reason</span>') + after;
       } else prev.textContent = 'Pick From, To, a reason and an amount.';
       return probs;
     };
@@ -945,8 +979,9 @@
     });
     amtEl.addEventListener('input', sync);
     dateEl.addEventListener('input', sync);
-    reasonEl.addEventListener('change', sync);
+    reasonEl.addEventListener('change', () => { sync(); if (isNewReason()) newEl.focus(); });
     reasonEl.addEventListener('input', sync);
+    newEl.addEventListener('input', sync);
     $('#txForm', m).addEventListener('submit', async (e) => {
       e.preventDefault();
       if (state.busy) { toast('Still saving… one moment.'); return; }
@@ -959,6 +994,10 @@
       }
       if (MODE === 'sheet' && pending && state.apiV && state.apiV < NEED_PENDING) {
         $('#fErr', m).textContent = 'The Google Apps Script needs updating before pending entries can be saved.';
+        return;
+      }
+      if (MODE === 'sheet' && !noReason() && !allReasons().includes(f.reason) && state.apiV && state.apiV < NEED_NEW_REASON) {
+        $('#fErr', m).textContent = 'The Google Apps Script needs updating before new reasons can be saved.';
         return;
       }
       if (MODE === 'sheet' && state.apiV && state.apiV < NEED_API) {
@@ -1072,7 +1111,7 @@
     const title = `<div class="m-head"><div class="mini-title" style="margin:0"><span class="avatar" style="background:${COLOR[p]}">${p}</span><div><h3>${p}</h3><span class="muted">What the cash was taken for</span></div></div><button class="m-close" data-close aria-label="Close">×</button></div>`;
     let body;
     if (!v.reason) {
-      const rows = REASONS.map((r) => {
+      const rows = allReasons().filter((r) => REASONS.includes(r) || recv.some((t) => t.reason === r)).map((r) => {
         const list = recv.filter((t) => t.reason === r);
         const amt = sum(list);
         const pct = total ? (amt / total) * 100 : 0;

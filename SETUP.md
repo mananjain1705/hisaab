@@ -60,7 +60,9 @@ web-app URL never changes.
 Missing columns (such as **Reason**) are added to the sheet automatically the next time the site loads.
 
 ## Notes
-- **Reason** must be one of: `Household expenses`, `Unspecified`, `School`, `Transfer payment`, `Property`.
+- **Reason** must be one of: `Household expenses`, `Unspecified`, `School`, `Transfer payment`, `Property`,
+  or a custom reason from the **Reasons** tab. Choosing **＋ New – type your own…** on the website adds the typed
+  reason to that tab, so it is offered from then on. Delete its row in the Reasons tab to stop offering it.
   Old rows with no reason count as *Unspecified*.
 - **Major Edit** opens the `Transactions` tab. You can edit any cell. To remove a row
   without deleting it, set its **Status** to `Removed`. Rows you type by hand get an ID

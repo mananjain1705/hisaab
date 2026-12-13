@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 [ -d node_modules ] || "/c/Program Files/nodejs/npm.cmd" install --no-audit --no-fund puppeteer-core@23 >/dev/null
 purge() {
   curl -sL -H "Content-Type: text/plain" --data-binary "{\"action\":\"purgeTests\",\"pass\":\"$HPASS\"}" "$HAPI" \
-    | python -c "import json,sys; d=json.load(sys.stdin); print('   sheet rows after cleanup:', len(d['txns']))"
+    | python -c "import json,sys; d=json.load(sys.stdin); print('   sheet rows after cleanup:', len(d['txns']), '| reasons:', len(d.get('reasons', [])))"
 }
 for dev in "desktop" "iPhone 13" "iPhone SE" "Pixel 5"; do
   purge

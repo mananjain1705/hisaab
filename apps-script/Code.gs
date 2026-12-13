@@ -5,6 +5,9 @@
  * - GET  → returns all transactions as JSON (public, read-only)
  * - POST → add / edit / remove / restore / complete / reopen / verify; requires the passcode
  *
+ * Reasons: the 5 standard ones are built in. A new reason typed on the website is
+ * saved in the "Reasons" tab, and offered from then on (delete its row there to stop).
+ *
  * Kind column: blank = normal entry, 'Pending' = money the Drawer owes someone
  * (a reminder only, never counted in totals), 'Completed' = that reminder settled.
  *
@@ -19,11 +22,13 @@ function passcode_() {
   try { return String(PASSCODE); } catch (e) { return ''; }
 }
 
-const API_VERSION = 3;
+const API_VERSION = 4;
 const SHEET_NAME = 'Transactions';
 const HEADERS = ['ID', 'Date', 'From', 'To', 'Amount', 'Reason', 'Note', 'Added At', 'Status', 'Removed At', 'Edited At', 'Kind', 'Completed At'];
 const ACCOUNTS = ['DRAWER', 'SCHOOL', 'MJ', 'YJ', 'NJ', 'RJ'];
 const REASONS = ['Household expenses', 'Unspecified', 'School', 'Transfer payment', 'Property'];
+const REASONS_SHEET = 'Reasons';
+const MAX_REASON = 40;
 const INR_FORMAT = '[>=10000000]"₹"##\\,##\\,##\\,##0;[>=100000]"₹"##\\,##\\,##0;"₹"##,##0';
 
 /** Run once from the editor to create/upgrade the sheets and grant access. */
@@ -35,7 +40,7 @@ function setup() {
 
 function doGet() {
   try {
-    return json_({ ok: true, v: API_VERSION, txns: readAll_() });
+    return json_({ ok: true, v: API_VERSION, txns: readAll_(), reasons: reasons_() });
   } catch (err) {
     return json_({ ok: false, v: API_VERSION, error: String(err.message || err) });
   }
@@ -83,7 +88,7 @@ function doPost(e) {
       default:
         return json_({ ok: false, error: 'Unknown action' });
     }
-    return json_({ ok: true, v: API_VERSION, txns: readAll_() });
+    return json_({ ok: true, v: API_VERSION, txns: readAll_(), reasons: reasons_() });
   } catch (err) {
     return json_({ ok: false, v: API_VERSION, error: String(err.message || err) });
   } finally {
@@ -161,8 +166,7 @@ function formatSheet_(sh, col) {
   const acc = SpreadsheetApp.newDataValidation().requireValueInList(ACCOUNTS, true).setAllowInvalid(false).build();
   sh.getRange(L('From') + '2:' + L('From')).setDataValidation(acc);
   sh.getRange(L('To') + '2:' + L('To')).setDataValidation(acc);
-  sh.getRange(L('Reason') + '2:' + L('Reason')).setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(REASONS, true).setAllowInvalid(false).build());
+  reasonValidation_(sh, col);
   sh.getRange(L('Status') + '2:' + L('Status')).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(['Active', 'Removed'], true).build());
   sh.getRange(L('Kind') + '2:' + L('Kind')).setDataValidation(
@@ -170,6 +174,61 @@ function formatSheet_(sh, col) {
   sh.setColumnWidth(col['ID'], 120);
   sh.setColumnWidth(col['Reason'], 150);
   sh.setColumnWidth(col['Note'], 260);
+}
+
+/** Reason column dropdown in the sheet = standard reasons + custom ones. */
+function reasonValidation_(sh, col) {
+  const l = letter_(col['Reason']);
+  sh.getRange(l + '2:' + l).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(reasons_(), true).setAllowInvalid(false).build());
+}
+
+// ---------- reasons ----------
+
+function reasonKey_(r) { return cleanReason_(r).toLowerCase(); }
+function cleanReason_(r) { return String(r || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim(); }
+
+/** Custom reasons from the "Reasons" tab (column A, below the header), in the order added. */
+function customReasons_() {
+  const s = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(REASONS_SHEET);
+  if (!s || s.getLastRow() < 2) return [];
+  return s.getRange(2, 1, s.getLastRow() - 1, 1).getValues()
+    .map(function (r) { return cleanReason_(r[0]); })
+    .filter(function (r) { return r; });
+}
+
+/** Standard reasons first, then custom ones, without duplicates. */
+function reasons_() {
+  const out = [], seen = {};
+  REASONS.concat(customReasons_()).forEach(function (r) {
+    const k = reasonKey_(r);
+    if (k && !seen[k]) { seen[k] = true; out.push(r); }
+  });
+  return out;
+}
+
+function reasonSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let s = ss.getSheetByName(REASONS_SHEET);
+  if (!s) {
+    s = ss.insertSheet(REASONS_SHEET);
+    s.getRange(1, 1, 1, 2).setValues([['Custom reason', 'Added At']])
+      .setFontWeight('bold').setBackground('#123a30').setFontColor('#ffffff');
+    s.setFrozenRows(1);
+    s.setColumnWidth(1, 240);
+    s.setColumnWidth(2, 160);
+    s.getRange(1, 4).setValue('Reasons typed as "New" on the website. The 5 standard reasons are built in. Delete a row here to stop offering that reason.');
+  }
+  return s;
+}
+
+function addReason_(r) {
+  const s = reasonSheet_();
+  s.appendRow([r, new Date()]);
+  s.getRange(s.getLastRow(), 1).setNumberFormat('@');
+  s.getRange(s.getLastRow(), 2).setNumberFormat('dd mmm yyyy, hh:mm');
+  const g = getSheet_();
+  reasonValidation_(g.sh, g.col);
 }
 
 function buildSummary_(col) {
@@ -243,16 +302,25 @@ function clean_(t, pending) {
   const to = norm_(t.to);
   const amount = num_(t.amount);
   const date = String(t.date || '');
-  const reason = REASONS.filter(function (r) { return r.toLowerCase() === String(t.reason || '').trim().toLowerCase(); })[0];
+  const typed = cleanReason_(t.reason);
+  let reason = typed ? reasons_().filter(function (r) { return reasonKey_(r) === typed.toLowerCase(); })[0] : '';
+  let isNew = false;
+  if (typed && !reason && !pending) {
+    if (typed.length > MAX_REASON) throw new Error('Keep the new reason under ' + MAX_REASON + ' letters');
+    reason = typed;
+    isNew = true;
+  }
   if (ACCOUNTS.indexOf(from) < 0 || ACCOUNTS.indexOf(to) < 0) throw new Error('Pick valid From and To');
   if (from === to) throw new Error('From and To must be different');
   if (!(amount > 0)) throw new Error('Amount must be more than 0');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Invalid date');
   if (!reason && !pending) throw new Error('Pick a reason');
   const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  const parsed = Utilities.parseDate(date, tz, 'yyyy-MM-dd');
+  if (isNew) addReason_(reason); // remembered for next time
   return {
     from: from, to: to, amount: amount, reason: reason || '',
-    date: Utilities.parseDate(date, tz, 'yyyy-MM-dd'),
+    date: parsed,
     note: String(t.note || '').slice(0, 300),
   };
 }
@@ -299,7 +367,7 @@ function setKind_(id, kind) {
   sh.getRange(r, col['Completed At']).setValue(kind === 'Completed' ? new Date() : '');
 }
 
-/** Deletes rows created by automated checks (remark starts with "[autotest]" or "AUTO TEST"). */
+/** Deletes rows created by automated checks (remark starts with "[autotest]" or "AUTO TEST") and their test reasons. */
 function purgeTests_() {
   const g = getSheet_(), sh = g.sh, col = g.col;
   const last = sh.getLastRow();
@@ -307,6 +375,15 @@ function purgeTests_() {
   const notes = sh.getRange(2, col['Note'], last - 1, 1).getValues();
   for (let i = notes.length - 1; i >= 0; i--) {
     if (/^(\[autotest\]|AUTO TEST)/.test(String(notes[i][0]))) sh.deleteRow(i + 2);
+  }
+  const rs = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(REASONS_SHEET);
+  if (rs && rs.getLastRow() >= 2) {
+    const rv = rs.getRange(2, 1, rs.getLastRow() - 1, 1).getValues();
+    let gone = false;
+    for (let i = rv.length - 1; i >= 0; i--) {
+      if (/^\[?autotest/i.test(String(rv[i][0]))) { rs.deleteRow(i + 2); gone = true; }
+    }
+    if (gone) reasonValidation_(sh, col);
   }
 }
 

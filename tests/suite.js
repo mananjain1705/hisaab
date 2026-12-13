@@ -160,6 +160,34 @@ let PAGE = null;
   await waitModalClosed();
   check('School income saves', /School income/.test(await text('#ledgerList')));
 
+  // ---------- 6b. New reason (typed), remembered for next time ----------
+  const NEWR = 'Autotest ' + Date.now().toString(36);
+  await openActions();
+  await tap('[data-act="add"]');
+  await fillForm({ to: 'NJ', reason: '__new', amount: '60', note: '[autotest] newreason' });
+  check('"New – type your own" shows a text box', !(await page.$eval('#fNewWrap', (e) => e.hidden)));
+  await save();
+  check('Empty new reason is explained', /Type the new reason/.test(await text('#fErr')) && (await modalOpen()));
+  await page.type('#fNewReason', 'household EXPENSES');
+  check('Typing an existing reason reuses it', /for Household expenses/.test(await text('#fPrev')) && !/new reason/.test(await text('#fPrev')), await text('#fPrev'));
+  await page.$eval('#fNewReason', (e) => { e.value = ''; });
+  await page.type('#fNewReason', NEWR);
+  check('Preview marks it as a new reason', /new reason/.test(await text('#fPrev')));
+  await save();
+  await waitModalClosed();
+  data = await api();
+  check('Entry with the new reason stored in the sheet', data.txns.some((t) => t.note === '[autotest] newreason' && t.reason === NEWR));
+  check('New reason saved in the Reasons tab', (data.reasons || []).includes(NEWR), JSON.stringify(data.reasons));
+  check('New reason offered in the ledger filter', await page.$$eval('#reasonSel option', (o, r) => o.some((x) => x.value === r), NEWR));
+  await page.reload({ waitUntil: 'networkidle2' });
+  await page.waitForFunction(() => /Live/.test(document.querySelector('#syncText').textContent), { timeout: 30000 });
+  await openActions();
+  await tap('[data-act="add"]');
+  await page.waitForSelector('#txForm', { visible: true });
+  check('After reload, new reason is an option in Add Txn', await page.$$eval('#fReason option', (o, r) => o.some((x) => x.value === r), NEWR));
+  await tap('.m-close');
+  await waitModalClosed();
+
   // ---------- 7. School → person warning ----------
   await openActions();
   await tap('[data-act="add"]');

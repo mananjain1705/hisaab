@@ -1,5 +1,7 @@
 {
   "name": "hisaab-tests",
   "private": true,
-  "dependencies": { "puppeteer-core": "^23" }
+  "dependencies": {
+    "puppeteer-core": "^23.11.1"
+  }
 }
