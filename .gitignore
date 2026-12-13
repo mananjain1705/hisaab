@@ -3,3 +3,7 @@ apps-script/Secret.gs
 # clasp project link (local only)
 apps-script/.clasp.json
 .clasprc.json
+tests/node_modules/
+tests/package-lock.json
+tests/*.log
+tests/fail-*.png

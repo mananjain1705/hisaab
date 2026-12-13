@@ -8,9 +8,12 @@ Static site (plain HTML/CSS/JS, no build). `index.html` is in the root and is se
 
 ## Workflow rule
 On every edit the user requests:
-1. Update the files.
+1. Update the files, then test them: serve the folder (`python -m http.server 8765 --bind 127.0.0.1`) and run
+   `bash tests/run.sh http://127.0.0.1:8765/`. It drives real Chrome through every feature on desktop, iPhone 13,
+   iPhone SE and Pixel 5 against the real sheet; test rows have the remark `[autotest]` and are deleted afterwards.
+   All checks must pass before pushing. Add a check to `tests/suite.js` for any new feature.
 2. Run `python tools/bump_version.py` (stamps a new build so phones load the new version instead of a cached one), then commit with a short message.
-3. Push to `main` so the live site updates automatically.
+3. Push to `main` so the live site updates automatically, then re-run `bash tests/run.sh https://mananjain1705.github.io/hisaab/`.
 4. If anything in `apps-script/` changed, also deploy the backend with clasp (already set up and logged in).
    Run in **PowerShell** (Git Bash breaks the npm shim):
    ```
