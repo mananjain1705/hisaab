@@ -489,7 +489,9 @@ select.input { appearance: auto; cursor: pointer; }
 .tooltip .t-tot { border-top: 1px solid rgba(255, 255, 255, .2); margin-top: 5px; padding-top: 5px; font-weight: 600; }
 @media (prefers-color-scheme: dark) { .tooltip .t-tot { border-top-color: rgba(0, 0, 0, .2); } }
 .toast-wrap { position: fixed; left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 70; display: grid; gap: 8px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
-.toast-wrap .toast { pointer-events: auto; }
+/* messages never block taps on what's underneath; only their own button (e.g. Undo) is tappable */
+.toast-wrap .toast { pointer-events: none; }
+.toast-wrap .toast button { pointer-events: auto; }
 .invalid { outline: 2px solid var(--neg); outline-offset: 3px; border-radius: 12px; }
 .err { line-height: 1.5; }
 .toast {
@@ -522,7 +524,7 @@ select.input { appearance: auto; cursor: pointer; }
   .card { padding: 16px; }
   .row { grid-template-columns: 48px 1fr auto; gap: 10px; }
   .modal-root { place-items: end center; padding: 0; }
-  .modal { border-radius: 22px 22px 0 0; max-height: 92vh; max-height: 92dvh; padding: 18px 16px max(22px, env(safe-area-inset-bottom)); }
+  .modal { border-radius: 22px 22px 0 0; max-height: calc(100vh - 80px); max-height: calc(100dvh - 80px); padding: 18px 16px max(22px, env(safe-area-inset-bottom)); }
   /* iPhones zoom into any field under 16px: keep every input at 16px */
   input, select, textarea, .input, .filter-row select, .filter-row input[type=search] { font-size: 16px; }
   .input.amt { font-size: 24px; }

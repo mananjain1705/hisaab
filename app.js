@@ -24,7 +24,7 @@
   const DATA_START = '2026-11'; // records start Nov 2026: never show months before this
   const TO_ACCOUNTS = ACCOUNTS.filter((a) => a !== 'SCHOOL'); // School never takes money directly
   const PAGE = 60;
-  const BUILD = '20261213104455'; // stamped by tools/bump_version.py on every release
+  const BUILD = '20261213105715'; // stamped by tools/bump_version.py on every release
 
   // ---------- State ----------
   const state = {
