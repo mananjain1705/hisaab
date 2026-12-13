@@ -77,6 +77,9 @@ function doPost(e) {
       case 'reopen':
         setKind_(body.id, 'Pending');
         break;
+      case 'purgeTests':
+        purgeTests_();
+        break;
       default:
         return json_({ ok: false, error: 'Unknown action' });
     }
@@ -294,6 +297,17 @@ function setKind_(id, kind) {
   if (!String(sh.getRange(r, col['Kind']).getValue() || '').trim()) throw new Error('Not a pending entry');
   sh.getRange(r, col['Kind']).setValue(kind);
   sh.getRange(r, col['Completed At']).setValue(kind === 'Completed' ? new Date() : '');
+}
+
+/** Deletes rows created by automated checks (remark starts with "[autotest]" or "AUTO TEST"). */
+function purgeTests_() {
+  const g = getSheet_(), sh = g.sh, col = g.col;
+  const last = sh.getLastRow();
+  if (last < 2) return;
+  const notes = sh.getRange(2, col['Note'], last - 1, 1).getValues();
+  for (let i = notes.length - 1; i >= 0; i--) {
+    if (/^(\[autotest\]|AUTO TEST)/.test(String(notes[i][0]))) sh.deleteRow(i + 2);
+  }
 }
 
 function setStatus_(id, status) {

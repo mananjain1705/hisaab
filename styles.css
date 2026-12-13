@@ -409,7 +409,9 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
   font-size: 14px; margin-bottom: 14px; color: var(--ink-2); min-height: 46px;
 }
 .preview b { color: var(--ink); }
-.err { color: var(--neg); font-size: 13px; margin-top: 8px; min-height: 18px; }
+.err { color: var(--neg); font-size: 13.5px; margin: 0 0 10px; font-weight: 500; }
+.err:empty { display: none; }
+.pass-wrap .err { margin-top: 8px; }
 
 .req { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--neg); font-size: 11.5px; margin-left: 4px; }
 select.input { appearance: auto; cursor: pointer; }
@@ -486,7 +488,10 @@ select.input { appearance: auto; cursor: pointer; }
 .tooltip .t-r span { display: inline-flex; align-items: center; gap: 6px; }
 .tooltip .t-tot { border-top: 1px solid rgba(255, 255, 255, .2); margin-top: 5px; padding-top: 5px; font-weight: 600; }
 @media (prefers-color-scheme: dark) { .tooltip .t-tot { border-top-color: rgba(0, 0, 0, .2); } }
-.toast-wrap { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 70; display: grid; gap: 8px; width: max-content; max-width: calc(100vw - 32px); }
+.toast-wrap { position: fixed; left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 70; display: grid; gap: 8px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
+.toast-wrap .toast { pointer-events: auto; }
+.invalid { outline: 2px solid var(--neg); outline-offset: 3px; border-radius: 12px; }
+.err { line-height: 1.5; }
 .toast {
   background: var(--ink); color: var(--card); border-radius: 12px; padding: 11px 14px; font-size: 14px;
   box-shadow: var(--shadow-lg); display: flex; align-items: center; gap: 12px; animation: pop .2s;
@@ -538,7 +543,7 @@ select.input { appearance: auto; cursor: pointer; }
   .school-sec { padding: 16px; }
   .sb-row { grid-template-columns: 76px 1fr 52px; }
   .detail-head > b { font-size: 21px; }
-  .toast-wrap { bottom: calc(86px + env(safe-area-inset-bottom)); }
+
   .pin i { width: 48px; height: 56px; }
   .fab { padding: 14px 18px 14px 16px; }
 }

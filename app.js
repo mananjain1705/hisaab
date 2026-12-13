@@ -24,7 +24,7 @@
   const DATA_START = '2026-11'; // records start Nov 2026: never show months before this
   const TO_ACCOUNTS = ACCOUNTS.filter((a) => a !== 'SCHOOL'); // School never takes money directly
   const PAGE = 60;
-  const BUILD = '20261212061944'; // stamped by tools/bump_version.py on every release
+  const BUILD = '20261213104455'; // stamped by tools/bump_version.py on every release
 
   // ---------- State ----------
   const state = {
@@ -90,6 +90,16 @@
     h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507); h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
     h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507); h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
     return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  };
+  // Reads amounts the way people type them: 50,000 · 50000/- · ₹ 2,500.50 · 50k · 1.5L · 2 lakh · 1cr
+  const parseAmount = (raw) => {
+    let t = String(raw || '').toLowerCase().replace(/rs\.?|inr|₹|,|\s|\/-$/g, '');
+    let mult = 1;
+    const m = t.match(/^(-?[\d.]+)(k|thousand|l|lac|lakh|lakhs|cr|crore|crores)?$/);
+    if (!m) return 0;
+    if (m[2]) mult = m[2].startsWith('k') || m[2] === 'thousand' ? 1e3 : m[2].startsWith('c') ? 1e7 : 1e5;
+    const v = parseFloat(m[1]) * mult;
+    return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0;
   };
   const normReason = (r) => REASONS.find((x) => x.toLowerCase() === String(r || '').trim().toLowerCase()) || 'Unspecified';
   const sum = (a) => a.reduce((s, t) => s + t.amount, 0);
@@ -180,13 +190,24 @@
 
   async function post(action, payload = {}) {
     if (MODE === 'local') return localPost(action, payload);
-    const res = await fetch(API, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, pass: payload.pass || state.pass, ...payload }),
-      redirect: 'follow',
-    });
-    const data = await res.json();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45000);
+    let data;
+    try {
+      const res = await fetch(API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action, pass: payload.pass || state.pass, ...payload }),
+        redirect: 'follow',
+        signal: ctrl.signal,
+      });
+      const text = await res.text();
+      try { data = JSON.parse(text); } catch (e) { throw new Error('Google Sheets sent an unexpected reply. Nothing may have been saved. Please try again.'); }
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('Google Sheets took too long to answer. Check your internet and tap Save again (it will not be saved twice).');
+      if (e instanceof TypeError) throw new Error('Could not reach Google Sheets. Check your internet and tap Save again (it will not be saved twice).');
+      throw e;
+    } finally { clearTimeout(timer); }
     if (data.v === undefined) data.v = 1;
     state.apiV = Number(data.v) || 1;
     if (!data.ok) {
@@ -508,9 +529,9 @@
   async function settle(btn, action, id) {
     const run = async () => {
       const t = state.txns.find((x) => x.id === id);
-      if (MODE === 'sheet' && state.apiV < NEED_PENDING) return toast('The Google Apps Script needs updating first.', { error: true });
+      if (MODE === 'sheet' && state.apiV && state.apiV < NEED_PENDING) return toast('The Google Apps Script needs updating first.', { error: true });
       try {
-        await withBusy(btn && btn.isConnected ? btn : null, '', () => post(action, { id }));
+        if ((await withBusy(btn && btn.isConnected ? btn : null, '', () => post(action, { id }))) === BUSY) return;
         if (action === 'complete') toast(`Completed: ${LABEL[t.to]} paid back ${inr(t.amount)}`, { action: 'Undo', onAction: () => settle(null, 'reopen', id) });
         else toast('Moved back to pending');
       } catch (err) { toast(err.message, { error: true }); }
@@ -711,8 +732,9 @@
   const head = (title, back) => `<div class="m-head">${back ? `<button class="m-back" data-back>‹ Back</button>` : ''}<h3>${title}</h3><button class="m-close" data-close aria-label="Close">×</button></div>`;
 
   // Runs an async save with a spinner on the button; always releases the busy flag.
+  const BUSY = Symbol('busy');
   async function withBusy(btn, label, fn) {
-    if (state.busy) return;
+    if (state.busy) { toast('Still saving the previous change… one moment.'); return BUSY; }
     state.busy = true;
     const prev = btn ? btn.innerHTML : '';
     if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>${label}`; }
@@ -827,7 +849,7 @@
       ${pending ? `<div class="pend-help"><b>For when someone paid on the Drawer's behalf.</b>
         Example: YJ needed cash, but MJ paid her from his own pocket. Add <b>Drawer → YJ</b> as a normal transaction, then add a pending <b>Drawer → MJ</b> here.
         Pending entries never change any total. Tap <b>Mark completed</b> once MJ has taken his money back.</div>` : ''}
-      <form id="txForm" autocomplete="off">
+      <form id="txForm" autocomplete="off" novalidate>
         <div class="field"><span class="lbl">${pending ? 'Who owes' : 'From'}</span>${picker('from')}</div>
         <div class="field"><span class="lbl">${pending ? 'Who is owed (gets paid back)' : 'To'}</span>${picker('to')}</div>
         <div class="school-warn" id="fWarn" hidden>
@@ -838,7 +860,7 @@
         <div class="income-note" id="fIncome" hidden>School → Drawer is School income, so no reason is needed.</div>
         <div class="field" id="fReasonField">
           <label for="fReason">Reason <span class="req">required</span></label>
-          <select class="input" id="fReason" required>
+          <select class="input" id="fReason">
             <option value="" disabled ${f.reason ? '' : 'selected'}>Choose a reason…</option>
             ${REASONS.map((r) => `<option ${r === f.reason ? 'selected' : ''}>${r}</option>`).join('')}
           </select>
@@ -858,12 +880,13 @@
           <input class="input" id="fNote" maxlength="140" placeholder="e.g. groceries, fees, petrol" value="${esc(f.note)}">
         </div>
         <div class="preview" id="fPrev"></div>
+        <div class="err" id="fErr" role="alert"></div>
         <button class="btn primary block" id="fSave" type="submit">${edit ? 'Save changes' : 'Save transaction'}</button>
-        <div class="err" id="fErr"></div>
       </form>`, { wide: true });
 
     const amtEl = $('#fAmt', m), dateEl = $('#fDate', m), noteEl = $('#fNote', m), reasonEl = $('#fReason', m);
-    const amount = () => { const v = parseFloat(String(amtEl.value).replace(/[,₹\s]/g, '')); return isFinite(v) ? v : 0; };
+    const amount = () => parseAmount(amtEl.value);
+    let tried = false; // after the first Save tap, show problems live as they get fixed
     const income = () => !pending && f.from === 'SCHOOL' && f.to === 'DRAWER';
     const noReason = () => pending || income();
     const sync = () => {
@@ -875,8 +898,21 @@
       $$('[data-pick="from"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.from); });
       $$('[data-pick="to"] button', m).forEach((b) => { b.classList.toggle('on', b.dataset.v === f.to); b.disabled = b.dataset.v === f.from; });
       const a = amount(), d = dateEl.value;
-      const ok = f.from && f.to && f.from !== f.to && a > 0 && (f.reason || noReason()) && (!warn || ack) && /^\d{4}-\d{2}-\d{2}$/.test(d);
-      $('#fSave', m).disabled = !ok || state.busy;
+      // every problem that blocks saving, with the field it belongs to
+      const probs = [];
+      if (!f.from) probs.push(['[data-pick="from"]', `Choose ${pending ? 'who owes' : 'where the money comes FROM'}.`]);
+      if (!f.to) probs.push(['[data-pick="to"]', `Choose ${pending ? 'who is owed' : 'where the money goes TO'}.`]);
+      else if (f.from === f.to) probs.push(['[data-pick="to"]', 'From and To must be different.']);
+      if (warn && !ack) probs.push(['#fWarn', 'School money should go into the Drawer first: tap “Change To to Drawer” or “Continue anyway”.']);
+      if (!noReason() && !f.reason) probs.push(['#fReasonField', 'Choose a reason.']);
+      if (!(a > 0)) probs.push(['.amt-wrap', String(amtEl.value).trim() ? `Can’t read the amount “${amtEl.value.trim()}”. Type a number like 5000, 5,000 or 5k.` : 'Enter an amount.']);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) probs.push(['#fDate', 'Choose a date.']);
+      $$('.invalid', m).forEach((x) => x.classList.remove('invalid'));
+      if (tried) {
+        probs.forEach(([sel]) => { const el = $(sel, m); if (el) el.classList.add('invalid'); });
+        $('#fErr', m).innerHTML = probs.map(([, msg]) => `• ${esc(msg)}`).join('<br>');
+      }
+      $('#fSave', m).disabled = state.busy;
       const prev = $('#fPrev', m);
       if (f.from && f.to && a > 0) {
         const tag = d > today() ? ' <span class="badge sched">Scheduled</span>' : d < today() ? ' <span class="badge">Backdated</span>' : '';
@@ -887,6 +923,7 @@
         prev.innerHTML = `<b>${inr(a)}</b> from <b>${LABEL[f.from]}</b> to <b>${LABEL[f.to]}</b> on <b>${d ? fmtDate(d) : '?'}</b>${tag}` +
           (pending ? ' · <span class="badge pend">Pending</span> reminder only, no totals change' : income() ? ' · <b>School income</b>' : f.reason ? ` · for <b>${esc(f.reason)}</b>` : ' · <span class="warn">choose a reason</span>') + after;
       } else prev.textContent = 'Pick From, To, a reason and an amount.';
+      return probs;
     };
     sync();
     m.addEventListener('click', (e) => {
@@ -909,13 +946,22 @@
     amtEl.addEventListener('input', sync);
     dateEl.addEventListener('input', sync);
     reasonEl.addEventListener('change', sync);
+    reasonEl.addEventListener('input', sync);
     $('#txForm', m).addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (MODE === 'sheet' && pending && state.apiV < NEED_PENDING) {
+      if (state.busy) { toast('Still saving… one moment.'); return; }
+      tried = true;
+      const probs = sync();
+      if (probs.length) {
+        const first = $(probs[0][0], m);
+        if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      if (MODE === 'sheet' && pending && state.apiV && state.apiV < NEED_PENDING) {
         $('#fErr', m).textContent = 'The Google Apps Script needs updating before pending entries can be saved.';
         return;
       }
-      if (MODE === 'sheet' && state.apiV < NEED_API) {
+      if (MODE === 'sheet' && state.apiV && state.apiV < NEED_API) {
         $('#fErr', m).textContent = 'Update the Google Apps Script first (SETUP.md → “Updating the script”), otherwise the reason can’t be saved.';
         return;
       }
@@ -923,15 +969,18 @@
       const txn = { id: edit ? edit.id : newId(), date: dateEl.value, from: f.from, to: f.to, reason: pending ? '' : income() ? 'School' : f.reason, kind: pending && !edit ? 'pending' : undefined, amount: Math.round(amount() * 100) / 100, note: noteEl.value.trim() };
       $('#fErr', m).textContent = '';
       try {
-        await withBusy($('#fSave', m), 'Saving…', () => post(edit ? 'edit' : 'add', { txn }));
+        const r = await withBusy($('#fSave', m), 'Saving…', () => post(edit ? 'edit' : 'add', { txn }));
+        if (r === BUSY) return;
         closeModal();
         if (pending && !edit) toast(`Pending: ${LABEL[txn.from]} owes ${LABEL[txn.to]} ${inr(txn.amount)}`);
         else if (edit) toast(`Updated: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`);
         else toast(`Saved: ${LABEL[txn.from]} → ${LABEL[txn.to]} ${inr(txn.amount)}`, { action: 'Add another', onAction: () => showTxnForm({ prefill: { from: txn.from, date: txn.date } }) });
       } catch (err) {
         if (!m.isConnected) return;
+        tried = false;
         sync();
         $('#fErr', m).textContent = err.message;
+        $('#fErr', m).scrollIntoView({ behavior: 'smooth', block: 'center' });
         if (!state.pass) askPasscode(() => showTxnForm({ edit, pending, prefill: { ...f, amount: amtEl.value, date: dateEl.value, note: noteEl.value }, back }));
       }
     });
@@ -989,7 +1038,7 @@
       }
       const t = state.txns.find((x) => x.id === id);
       try {
-        await withBusy(rb, '', () => post(isRemove ? 'remove' : 'restore', { id }));
+        if ((await withBusy(rb, '', () => post(isRemove ? 'remove' : 'restore', { id }))) === BUSY) return;
         if (m.isConnected) showRemove();
         if (isRemove) toast(`Reverted ${LABEL[t.from]} → ${LABEL[t.to]} ${inr(t.amount)}`, { action: 'Undo', onAction: () => post('restore', { id }).then(() => toast('Restored')).catch((er) => toast(er.message, { error: true })) });
         else toast(`Restored ${LABEL[t.from]} → ${LABEL[t.to]} ${inr(t.amount)}`);
