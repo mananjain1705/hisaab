@@ -188,6 +188,42 @@ let PAGE = null;
   await tap('.m-close');
   await waitModalClosed();
 
+  // ---------- 6c. Real Estate: own account, own reason list ----------
+  const ESTR = 'Autotest Sector ' + Date.now().toString(36);
+  const optVals = () => page.$$eval('#fReason option', (o) => o.map((x) => x.value));
+  await openActions();
+  await tap('[data-act="add"]');
+  await page.waitForSelector('#txForm', { visible: true });
+  check('Real Estate offered in From and To', !!(await page.$('[data-pick="from"] [data-v="REAL ESTATE"]')) && !!(await page.$('[data-pick="to"] [data-v="REAL ESTATE"]')));
+  await fillForm({ to: 'REAL ESTATE' });
+  let ov = await optVals();
+  check('Real Estate switches to its own reason list', /Real Estate reason/.test(await text('#fReasonField')) && !ov.includes('Household expenses') && !ov.includes(NEWR), JSON.stringify(ov));
+  check('Real Estate list still offers "New – type your own"', ov.includes('__new'));
+  const estEmpty = ov.filter((v) => v && v !== '__new').length === 0;
+  if (estEmpty) check('Empty Real Estate list goes straight to typing', (await page.$eval('#fReason', (e) => e.value)) === '__new' && !(await page.$eval('#fNewWrap', (e) => e.hidden)));
+  else await page.select('#fReason', '__new');
+  await fillForm({ amount: '70', note: '[autotest] estate' });
+  await page.type('#fNewReason', ESTR);
+  await noOverflow('real estate form');
+  await save();
+  await waitModalClosed();
+  data = await api();
+  check('Real Estate entry stored in the sheet', data.txns.some((t) => t.note === '[autotest] estate' && t.to === 'REAL ESTATE' && t.reason === ESTR));
+  check('Real Estate reason saved in its own list', (data.estateReasons || []).includes(ESTR) && !(data.reasons || []).includes(ESTR), JSON.stringify(data.estateReasons));
+  await openActions();
+  await tap('[data-act="add"]');
+  await fillForm({ to: 'MJ' });
+  check('Real Estate reason NOT offered for everyday entries', !(await optVals()).includes(ESTR));
+  await fillForm({ from: 'REAL ESTATE' });
+  ov = await optVals();
+  check('Real Estate reason offered next time (From = Real Estate too)', ov.includes(ESTR) && ov.includes('__new'), JSON.stringify(ov));
+  await tap('.m-close');
+  await waitModalClosed();
+  await tap('[data-acct="REAL ESTATE"]');
+  await sleep(200);
+  check('Ledger "Real Estate" filter shows the entry', /\[autotest\] estate/.test(await text('#ledgerList')) && !/\[autotest\] add/.test(await text('#ledgerList')));
+  await tap('[data-acct="ALL"]');
+
   // ---------- 7. School → person warning ----------
   await openActions();
   await tap('[data-act="add"]');

@@ -4,7 +4,7 @@ Static site (plain HTML/CSS/JS, no build). `index.html` is in the root and is se
 
 - `app.js`: all UI and logic. `styles.css`: styles. `config.js`: Google Apps Script web-app URL.
 - `apps-script/Code.gs`: backend (Google Apps Script bound to the user's sheet). The passcode lives in `apps-script/Secret.gs`, which is gitignored: never commit it or print it into tracked files.
-- Accounts: DRAWER, SCHOOL, MJ, YJ, NJ, RJ. Everything is labelled as "cash" (it's really the HUF bank account).
+- Accounts: DRAWER, SCHOOL, MJ, YJ, NJ, RJ, REAL ESTATE (Real Estate has its own reason list: Reasons tab, For = Real Estate). Everything is labelled as "cash" (it's really the HUF bank account).
 
 ## Workflow rule
 On every edit the user requests:

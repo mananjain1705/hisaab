@@ -24,6 +24,7 @@
   --c-yj: #f47230;
   --c-nj: #00b894;
   --c-rj: #f2a600;
+  --c-estate: #c2185b;
   --c-drawer: #4a5a55;
   --c-school: #6a4ce2;
 }
@@ -49,6 +50,7 @@
     --c-yj: #e76624;
     --c-nj: #00a888;
     --c-rj: #d28e05;
+    --c-estate: #f06292;
     --c-drawer: #8fa39c;
     --c-school: #9887ef;
   }
@@ -262,6 +264,7 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 20px; display: grid; gap: 2
 .sw-btns .btn.ghost { color: inherit; border-color: currentColor; }
 .income-note { background: color-mix(in srgb, var(--c-school) 10%, var(--card)); border: 1px solid color-mix(in srgb, var(--c-school) 35%, var(--card)); border-radius: 12px; padding: 10px 14px; font-size: 13.5px; margin: -4px 0 16px; }
 .new-reason { margin-top: 8px; }
+.estate-note { font-size: 12.5px; color: var(--c-estate); margin: -2px 0 6px; font-weight: 600; }
 .new-reason small { display: block; margin-top: 5px; font-size: 12.5px; color: var(--ink-3); }
 .badge.reason.income { background: color-mix(in srgb, var(--c-school) 14%, var(--card)); border-color: color-mix(in srgb, var(--c-school) 40%, var(--card)); color: var(--ink); }
 @media (prefers-color-scheme: dark) { .school-warn { background: #2e1c0e; border-color: #6b3d17; color: #f5c39a; } }

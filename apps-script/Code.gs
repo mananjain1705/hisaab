@@ -7,6 +7,8 @@
  *
  * Reasons: the 5 standard ones are built in. A new reason typed on the website is
  * saved in the "Reasons" tab, and offered from then on (delete its row there to stop).
+ * Entries to or from REAL ESTATE use their own reason list: rows in the Reasons tab
+ * with For = "Real Estate".
  *
  * Kind column: blank = normal entry, 'Pending' = money the Drawer owes someone
  * (a reminder only, never counted in totals), 'Completed' = that reminder settled.
@@ -22,10 +24,13 @@ function passcode_() {
   try { return String(PASSCODE); } catch (e) { return ''; }
 }
 
-const API_VERSION = 4;
+const API_VERSION = 5;
+const SCHEMA = 2; // bump when ACCOUNTS change: re-applies sheet formatting and Summary once
 const SHEET_NAME = 'Transactions';
 const HEADERS = ['ID', 'Date', 'From', 'To', 'Amount', 'Reason', 'Note', 'Added At', 'Status', 'Removed At', 'Edited At', 'Kind', 'Completed At'];
-const ACCOUNTS = ['DRAWER', 'SCHOOL', 'MJ', 'YJ', 'NJ', 'RJ'];
+const ESTATE = 'REAL ESTATE';
+const ACCOUNTS = ['DRAWER', 'SCHOOL', 'MJ', 'YJ', 'NJ', 'RJ', ESTATE];
+const ESTATE_TAG = 'Real Estate';
 const REASONS = ['Household expenses', 'Unspecified', 'School', 'Transfer payment', 'Property'];
 const REASONS_SHEET = 'Reasons';
 const MAX_REASON = 40;
@@ -40,10 +45,14 @@ function setup() {
 
 function doGet() {
   try {
-    return json_({ ok: true, v: API_VERSION, txns: readAll_(), reasons: reasons_() });
+    return json_(payload_());
   } catch (err) {
     return json_({ ok: false, v: API_VERSION, error: String(err.message || err) });
   }
+}
+
+function payload_() {
+  return { ok: true, v: API_VERSION, txns: readAll_(), reasons: reasons_(), estateReasons: estateReasons_() };
 }
 
 function doPost(e) {
@@ -88,7 +97,7 @@ function doPost(e) {
       default:
         return json_({ ok: false, error: 'Unknown action' });
     }
-    return json_({ ok: true, v: API_VERSION, txns: readAll_(), reasons: reasons_() });
+    return json_(payload_());
   } catch (err) {
     return json_({ ok: false, v: API_VERSION, error: String(err.message || err) });
   } finally {
@@ -109,7 +118,14 @@ function getSheet_() {
     formatSheet_(sh, col);
     return { sh: sh, col: col };
   }
-  return { sh: sh, col: ensureColumns_(sh) };
+  const col = ensureColumns_(sh);
+  const props = PropertiesService.getScriptProperties();
+  if (Number(props.getProperty('schema') || 0) < SCHEMA) { // e.g. a new account: refresh dropdowns + Summary once
+    formatSheet_(sh, col);
+    buildSummary_(col);
+    props.setProperty('schema', String(SCHEMA));
+  }
+  return { sh: sh, col: col };
 }
 
 function headRow_(sh) {
@@ -180,7 +196,7 @@ function formatSheet_(sh, col) {
 function reasonValidation_(sh, col) {
   const l = letter_(col['Reason']);
   sh.getRange(l + '2:' + l).setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(reasons_(), true).setAllowInvalid(false).build());
+    SpreadsheetApp.newDataValidation().requireValueInList(uniq_(reasons_().concat(estateReasons_())), true).setAllowInvalid(false).build());
 }
 
 // ---------- reasons ----------
@@ -188,24 +204,30 @@ function reasonValidation_(sh, col) {
 function reasonKey_(r) { return cleanReason_(r).toLowerCase(); }
 function cleanReason_(r) { return String(r || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim(); }
 
-/** Custom reasons from the "Reasons" tab (column A, below the header), in the order added. */
-function customReasons_() {
+/** Custom reasons from the "Reasons" tab, in the order added. Column C ("For") blank = everyday list, "Real Estate" = Real Estate list. */
+function customReasons_(estate) {
   const s = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(REASONS_SHEET);
   if (!s || s.getLastRow() < 2) return [];
-  return s.getRange(2, 1, s.getLastRow() - 1, 1).getValues()
+  return s.getRange(2, 1, s.getLastRow() - 1, 3).getValues()
+    .filter(function (r) { return /real\s*estate/i.test(String(r[2])) === !!estate; })
     .map(function (r) { return cleanReason_(r[0]); })
     .filter(function (r) { return r; });
 }
 
-/** Standard reasons first, then custom ones, without duplicates. */
-function reasons_() {
+function uniq_(list) {
   const out = [], seen = {};
-  REASONS.concat(customReasons_()).forEach(function (r) {
+  list.forEach(function (r) {
     const k = reasonKey_(r);
     if (k && !seen[k]) { seen[k] = true; out.push(r); }
   });
   return out;
 }
+
+/** Standard reasons first, then custom ones, without duplicates. */
+function reasons_() { return uniq_(REASONS.concat(customReasons_(false))); }
+
+/** Reasons for entries to or from Real Estate: only ones typed on the website. */
+function estateReasons_() { return uniq_(customReasons_(true)); }
 
 function reasonSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -217,14 +239,18 @@ function reasonSheet_() {
     s.setFrozenRows(1);
     s.setColumnWidth(1, 240);
     s.setColumnWidth(2, 160);
-    s.getRange(1, 4).setValue('Reasons typed as "New" on the website. The 5 standard reasons are built in. Delete a row here to stop offering that reason.');
+  }
+  if (String(s.getRange(1, 3).getValue()) !== 'For') {
+    s.getRange(1, 3).setValue('For').setFontWeight('bold').setBackground('#123a30').setFontColor('#ffffff');
+    s.setColumnWidth(3, 120);
+    s.getRange(1, 4).setValue('Reasons typed as "New" on the website. The 5 standard reasons are built in. For = "Real Estate" means the reason is offered only for entries to or from Real Estate. Delete a row here to stop offering that reason.');
   }
   return s;
 }
 
-function addReason_(r) {
+function addReason_(r, estate) {
   const s = reasonSheet_();
-  s.appendRow([r, new Date()]);
+  s.appendRow([r, new Date(), estate ? ESTATE_TAG : '']);
   s.getRange(s.getLastRow(), 1).setNumberFormat('@');
   s.getRange(s.getLastRow(), 2).setNumberFormat('dd mmm yyyy, hh:mm');
   const g = getSheet_();
@@ -302,8 +328,9 @@ function clean_(t, pending) {
   const to = norm_(t.to);
   const amount = num_(t.amount);
   const date = String(t.date || '');
+  const estate = from === ESTATE || to === ESTATE; // Real Estate has its own reason list
   const typed = cleanReason_(t.reason);
-  let reason = typed ? reasons_().filter(function (r) { return reasonKey_(r) === typed.toLowerCase(); })[0] : '';
+  let reason = typed ? (estate ? estateReasons_() : reasons_()).filter(function (r) { return reasonKey_(r) === typed.toLowerCase(); })[0] : '';
   let isNew = false;
   if (typed && !reason && !pending) {
     if (typed.length > MAX_REASON) throw new Error('Keep the new reason under ' + MAX_REASON + ' letters');
@@ -317,7 +344,7 @@ function clean_(t, pending) {
   if (!reason && !pending) throw new Error('Pick a reason');
   const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
   const parsed = Utilities.parseDate(date, tz, 'yyyy-MM-dd');
-  if (isNew) addReason_(reason); // remembered for next time
+  if (isNew) addReason_(reason, estate); // remembered for next time
   return {
     from: from, to: to, amount: amount, reason: reason || '',
     date: parsed,
